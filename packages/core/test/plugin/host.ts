@@ -85,6 +85,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
         create: () => Effect.die("unused experimental.automation.create"),
         list: () => Effect.die("unused experimental.automation.list"),
         delete: () => Effect.die("unused experimental.automation.delete"),
+        trigger: () => Effect.die("unused experimental.automation.trigger"),
       },
     },
     generate: overrides.generate ?? {
@@ -182,6 +183,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       reload: () => Effect.die("unused websearch.reload"),
     },
     session: {
+      activity: overrides.session?.activity ?? (() => Effect.die("unused session.activity")),
       reviewRoot: overrides.session?.reviewRoot ?? (() => Effect.succeed({ complete: false })),
       reviewEvidence:
         overrides.session?.reviewEvidence ??

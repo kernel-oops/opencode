@@ -46,6 +46,7 @@ import { Agent } from "./agent.js"
 import { type Invocation, matchesAuthor } from "./automation/author.js"
 import { AutomationCode } from "./automation/code.js"
 import { AutomationEvent } from "./automation/event.js"
+import { AutomationPluginTrigger } from "./automation/plugin-trigger.js"
 import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
@@ -55,6 +56,7 @@ import { Instance } from "./instance/service.js"
 import { KVTable } from "./kv/sql.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
+import type { Mcp } from "./mcp/index.js"
 import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
@@ -122,6 +124,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Automation") {}
 
 type Row = typeof AutomationTable.$inferSelect
+type PluginUpdate = { readonly type: "plugin"; readonly position: Schema.Json; readonly fire?: boolean }
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -140,6 +143,9 @@ const FAILED_RETRY = 5 * MINUTE
 /** How long an automation whose code failed waits before trying again, up to MAX_CODE_FAILURES. */
 const CODE_FAILED_RETRY = MINUTE
 const MAX_CODE_FAILURES = 3
+/** A plugin trigger that fires this often within the window is paused, which stops two automations waking each other. */
+const PLUGIN_BURST = 10
+const PLUGIN_BURST_WINDOW = 10 * MINUTE
 const TICK_CONCURRENCY = 4
 
 const duration = (value: string) =>
@@ -244,6 +250,7 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const instances = yield* Instance.Service
     const execution = yield* SessionExecution.Service
+    const triggers = yield* AutomationPluginTrigger.Service
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
@@ -378,6 +385,8 @@ const layer = Layer.effect(
 
     /** Advance a successful run's cursor or timer. A slow timer skips slots it missed while running. */
     const advance = (row: Row, ended: number, done = false, event?: AutomationEvent.Message) => {
+      // A plugin trigger has no slot or cursor: its position was stored before the action ran.
+      if (row.trigger.type === "plugin") return done ? { status: "done" as const } : {}
       if (event && row.event_position)
         return {
           ...(done ? { status: "done" as const } : {}),
@@ -432,7 +441,7 @@ const layer = Layer.effect(
       // Preserve the diagnostic even when logs alone would fill the budget.
       const reason = outcome.output === undefined ? outcome.error : `${outcome.error}\n${outcome.output}`
       const output = (prefix = "") => AutomationCode.boundedOutput(prefix + reason)
-      if (row.trigger.type === "event") return yield* pauseWith(row, now, output())
+      if (row.trigger.type === "event" || row.trigger.type === "plugin") return yield* pauseWith(row, now, output())
       if (!outcome.invalid && strikes < MAX_CODE_FAILURES) {
         return yield* settle(row, {
           failures: strikes,
@@ -801,6 +810,14 @@ const layer = Layer.effect(
       Effect.schedule(Schedule.spaced(LEADER_TTL / 3)),
     )
 
+    /** The provider of a plugin trigger where the automation runs, once that location's plugins have loaded. */
+    const pluginTrigger = (directory: string, name: string) =>
+      Effect.gen(function* () {
+        yield* Plugin.awaitActivation
+        const location = yield* Location.Service
+        return yield* triggers.find({ directory: location.directory, workspaceID: location.workspaceID }, name)
+      }).pipe(inDirectory(directory))
+
     // Re-check the original placement and the resource-specific grant before opening a stream or running an action.
     const checkWatch = Effect.fnUntraced(function* (row: Row, server: string) {
       const owner = row.session_id === null ? undefined : yield* existing(row.session_id)
@@ -860,19 +877,38 @@ const layer = Layer.effect(
       const open = Effect.gen(function* () {
         const row = yield* find(id)
         const trigger = row.trigger
-        if (row.status !== "active" || trigger.type !== "event") return Stream.empty
+        if (row.status !== "active" || (trigger.type !== "event" && trigger.type !== "plugin")) return Stream.empty
         const now = yield* Clock.currentTimeMillis
         if (row.expires_at !== null && now >= row.expires_at) return Stream.fromEffectDrain(expireWatch(row, now))
         if (!(yield* settings(row.directory)).enabled) return Stream.fromEffectDrain(disableWatch(row, now))
-        yield* checkWatch(row, trigger.server)
         const position = row.event_position
         if (!position)
           return yield* new InvalidError({
             reason: "No authorized event watch",
           })
-        const stream = yield* AutomationEvent.follow(trigger, { cursor: position.cursor ?? null, seen: [] }).pipe(
-          inDirectory(row.directory),
-        )
+        let stream: Stream.Stream<Mcp.EventUpdate | PluginUpdate, unknown>
+        if (trigger.type === "plugin") {
+          // Not loaded (yet, or after a failed reload): stay active and retry on the next pass.
+          const waiting = `Waiting for a plugin to provide trigger ${trigger.name}`
+          const entry = yield* pluginTrigger(row.directory, trigger.name)
+          if (!entry)
+            return row.last_output === waiting
+              ? Stream.empty
+              : Stream.fromEffectDrain(settle(row, { last_output: waiting, time_updated: now }))
+          if (row.last_output === waiting) yield* settle(row, { last_output: null })
+          // A reload unregisters the provider: close, and the next pass reopens from the stored position.
+          stream = entry.provider
+            .follow({ args: trigger.args ?? {}, automation: toInfo(row), position: position.position ?? null })
+            .pipe(
+              Stream.map((update) => ({ type: "plugin" as const, ...update })),
+              Stream.interruptWhen(Deferred.await(entry.closed)),
+            )
+        } else {
+          yield* checkWatch(row, trigger.server)
+          stream = yield* AutomationEvent.follow(trigger, { cursor: position.cursor ?? null, seen: [] }).pipe(
+            inDirectory(row.directory),
+          )
+        }
         return stream.pipe(
           Stream.takeWhileEffect(
             Effect.fnUntraced(function* (update) {
@@ -888,7 +924,29 @@ const layer = Layer.effect(
                 yield* disableWatch(current, at)
                 return false
               }
-              yield* checkWatch(current, trigger.server)
+              if (trigger.type === "event") yield* checkWatch(current, trigger.server)
+              if (update.type === "plugin") {
+                const stored = { ...current.event_position, position: update.position }
+                if (!update.fire) {
+                  if (!isDeepStrictEqual(current.event_position?.position, update.position))
+                    yield* settle(current, { event_position: stored })
+                  return true
+                }
+                const recent = (current.event_position?.recent ?? []).filter((time) => at - time < PLUGIN_BURST_WINDOW)
+                if (recent.length >= PLUGIN_BURST) {
+                  yield* pauseWith(
+                    current,
+                    at,
+                    `Paused: fired ${PLUGIN_BURST} times within 10 minutes. Check for automations that wake each other.`,
+                  )
+                  return false
+                }
+                // Claim the fire before running, so a failed or interrupted run is not repeated: at most once per fire.
+                const claimed = { ...stored, recent: [...recent, at] }
+                yield* settle(current, { event_position: claimed })
+                yield* runAction({ ...current, event_position: claimed }, at)
+                return (yield* find(id)).status === "active"
+              }
               if (update.type === "position") {
                 yield* settle(current, {
                   event_position: { ...position, ...current.event_position, cursor: update.position.cursor },
@@ -1025,6 +1083,7 @@ const layer = Layer.effect(
     ) {
       switch (trigger.type) {
         case "event":
+        case "plugin":
           return { trigger, due: null }
         case "at": {
           const at = parseTime(trigger.at, zone, now)
@@ -1137,9 +1196,7 @@ const layer = Layer.effect(
             )
           }).pipe(inDirectory(directory), Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
         }
-        const zone = yield* resolveZone(
-          (input.trigger.type === "event" ? undefined : input.trigger.tz) ?? config.timezone,
-        )
+        const zone = yield* resolveZone(("tz" in input.trigger ? input.trigger.tz : undefined) ?? config.timezone)
         const now = yield* Clock.currentTimeMillis
         const first = yield* firstDue(input.trigger, input.action, zone, now)
         const expiresAt =
@@ -1157,6 +1214,21 @@ const layer = Layer.effect(
         const action = yield* resolveAction(input, owner, first.trigger, directory, projectID, invocation).pipe(
           Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
         )
+        if (first.trigger.type === "plugin") {
+          // The breaker stops fast loops only; expiry bounds every loop a plugin's logic might make.
+          if (expiresAt === null)
+            return yield* new InvalidError({ reason: 'A plugin trigger needs expires, such as "in 1 day"' })
+          const trigger = first.trigger
+          const entry = yield* pluginTrigger(directory, trigger.name).pipe(
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
+          )
+          if (!entry) return yield* new InvalidError({ reason: `No plugin provides trigger ${trigger.name}` })
+          yield* entry.provider
+            .check({ args: trigger.args ?? {}, automation: { sessionID: owner?.id, projectID, directory, action } })
+            .pipe(
+              Effect.mapError((error) => new InvalidError({ reason: error instanceof Error ? error.message : String(error) })),
+            )
+        }
 
         const row = yield* db
           .insert(AutomationTable)
@@ -1167,7 +1239,12 @@ const layer = Layer.effect(
             directory,
             name: input.name,
             trigger: first.trigger,
-            event_position: first.trigger.type === "event" && invocation ? { agent: invocation.agent } : null,
+            event_position:
+              first.trigger.type === "event" && invocation
+                ? { agent: invocation.agent }
+                : first.trigger.type === "plugin"
+                  ? {}
+                  : null,
             tz: DateTime.zoneToString(zone),
             action,
             next_due_at: first.due,
@@ -1228,7 +1305,7 @@ const layer = Layer.effect(
           .where(and(eq(AutomationTable.id, id), eq(AutomationTable.status, "active")))
           .run()
           .pipe(Effect.orDie)
-        if (row.trigger.type === "event") yield* FiberMap.remove(watches, id)
+        if (row.trigger.type === "event" || row.trigger.type === "plugin") yield* FiberMap.remove(watches, id)
         return toInfo(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
@@ -1239,7 +1316,9 @@ const layer = Layer.effect(
         // its next slot.
         const next =
           row.next_due_at === null || row.next_due_at > now ? row.next_due_at : (following(row, now) ?? row.next_due_at)
-        const done = (row.trigger.type !== "event" && (next === null || finished(row, next))) || expired(row, now)
+        const plugin = row.trigger.type === "plugin"
+        const done =
+          (row.trigger.type !== "event" && !plugin && (next === null || finished(row, next))) || expired(row, now)
         yield* db
           .update(AutomationTable)
           .set({
@@ -1247,6 +1326,11 @@ const layer = Layer.effect(
             next_due_at: done ? null : next,
             failures: 0,
             retry_at: null,
+            // Resuming is a decision to carry on, so the breaker counts afresh. In the same write as the status, so no
+            // fire lands between them or has its position overwritten.
+            ...(plugin && {
+              event_position: sql`json_set(coalesce(${AutomationTable.event_position}, '{}'), '$.recent', json('[]'))`,
+            }),
             time_updated: now,
           })
           .where(and(eq(AutomationTable.id, id), eq(AutomationTable.status, "paused")))
@@ -1275,6 +1359,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     FSUtil.node,
     Session.node,
     SessionExecution.node,
+    AutomationPluginTrigger.node,
     Project.node,
     LocationServiceMap.node,
     Instance.node,

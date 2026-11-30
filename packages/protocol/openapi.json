@@ -10895,6 +10895,7 @@
                     "artifact.updated",
                     "session.status",
                     "session.idle",
+                    "session.activity",
                     "tui.prompt.append",
                     "tui.command.execute",
                     "tui.toast.show",
@@ -11019,6 +11020,7 @@
                           "artifact.updated",
                           "session.status",
                           "session.idle",
+                          "session.activity",
                           "tui.prompt.append",
                           "tui.command.execute",
                           "tui.toast.show",
@@ -17450,9 +17452,12 @@
           },
           {
             "$ref": "#/components/schemas/Automation.Trigger.Event"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Trigger.Plugin"
           }
         ],
-        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for a connected MCP server advertising push delivery."
+        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for a connected MCP server advertising push delivery, or { type: \"plugin\", name, args? } for a trigger a plugin provides, such as { type: \"plugin\", name: \"idle\", args: { when: { all: [\"ses_A\", \"ses_B\"] } } } (needs expires)."
       },
       "Automation.Trigger.At": {
         "type": "object",
@@ -17528,6 +17533,24 @@
         "required": ["type", "every"],
         "additionalProperties": false
       },
+      "Automation.Trigger.Plugin": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["plugin"]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "object"
+          }
+        },
+        "required": ["type", "name"],
+        "additionalProperties": false
+      },
       "Automation.Trigger_1": {
         "anyOf": [
           {
@@ -17541,6 +17564,9 @@
           },
           {
             "$ref": "#/components/schemas/Automation.Trigger.Event"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Trigger.Plugin"
           }
         ]
       },
@@ -26364,6 +26390,46 @@
         "required": ["type"],
         "additionalProperties": false
       },
+      "SessionActivity.State": {
+        "type": "string",
+        "enum": ["busy", "settled", "recovering"]
+      },
+      "SessionActivityChanged": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.activity"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "state": {
+                "$ref": "#/components/schemas/SessionActivity.State"
+              }
+            },
+            "required": ["sessionID", "state"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
       "SessionBusyErrorEncoded": {
         "type": "object",
         "properties": {
@@ -28015,6 +28081,9 @@
           },
           {
             "$ref": "#/components/schemas/session.idle"
+          },
+          {
+            "$ref": "#/components/schemas/SessionActivityChanged"
           },
           {
             "$ref": "#/components/schemas/tui.prompt.append"

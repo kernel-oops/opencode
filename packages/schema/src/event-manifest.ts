@@ -33,6 +33,7 @@ import { Shell } from "./shell.js"
 import { Skill } from "./skill.js"
 import { SessionEvent } from "./session-event.js"
 import { SessionStatusEvent } from "./session-status-event.js"
+import { SessionActivityEvent } from "./session-activity-event.js"
 import { TuiEvent } from "./tui-event.js"
 import { VcsEvent } from "./vcs-event.js"
 import { WorkspaceEvent } from "./workspace-event.js"
@@ -76,6 +77,7 @@ export const ServerDefinitions = Event.inventory(
   ...featureDefinitions,
   // Current events the TUI consumes from the public stream.
   ...SessionStatusEvent.Definitions,
+  ...SessionActivityEvent.Definitions,
   ...TuiEvent.Definitions,
   ...InstallationEvent.Definitions,
   ...VcsEvent.Definitions,
@@ -97,6 +99,7 @@ export const Definitions = Event.inventory(
   ...LegacyEventV1.Definitions,
   ...FileSystemV1.Event.Definitions,
   ...SessionStatusEvent.Definitions,
+  ...SessionActivityEvent.Definitions,
   ...VcsEvent.Definitions,
   ...WorkspaceEvent.Definitions,
   ...WorktreeEvent.Definitions,

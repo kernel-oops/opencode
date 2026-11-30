@@ -4,6 +4,8 @@ import { Artifact } from "@opencode/core/artifact"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AISDK } from "@opencode/core/aisdk"
 import { Automation } from "@opencode/core/automation"
+import { AutomationPluginTrigger } from "@opencode/core/automation/plugin-trigger"
+import { SessionActivity } from "@opencode/core/session/activity"
 import { Command } from "@opencode/core/command"
 import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
@@ -134,6 +136,8 @@ export const makePluginTestLayer = (
       Artifact.node,
       AISDK.node,
       Automation.node,
+      AutomationPluginTrigger.node,
+      SessionActivity.node,
       BlobStore.node,
       Provider.node,
       Model.node,

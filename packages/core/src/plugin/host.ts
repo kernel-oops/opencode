@@ -11,6 +11,7 @@ import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
 import { Automation } from "../automation.js"
+import { AutomationPluginTrigger } from "../automation/plugin-trigger.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
 import { Bus } from "../bus.js"
@@ -44,6 +45,7 @@ import type { Interface } from "../plugin.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Database } from "../database/database.js"
 import { SessionDelegation } from "../session/delegation.js"
+import { SessionActivity } from "../session/activity.js"
 
 const mutable = <T>(value: T) => value as DeepMutable<T>
 type RpcEvent = Event.Payload & {
@@ -74,6 +76,8 @@ export const make = Effect.fn("PluginHost.make")(function* (
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
   const automations = yield* Automation.Service
+  const triggers = yield* AutomationPluginTrigger.Service
+  const activity = yield* SessionActivity.Service
   const aisdk = yield* AISDK.Service
   const providers = yield* Provider.Service
   const models = yield* Model.Service
@@ -358,6 +362,8 @@ export const make = Effect.fn("PluginHost.make")(function* (
         create: (input) => automations.create(input).pipe(Effect.provideService(Permission.Unattended, [])),
         list: (input) => automations.list(input),
         delete: (input) => automations.remove(input.automationID),
+        trigger: (name, provider) =>
+          triggers.register({ directory: location.directory, workspaceID: location.workspaceID }, name, provider),
       },
     },
     generate: {
@@ -621,6 +627,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
         ),
     },
     session: {
+      activity: (input) => activity.get(input.sessionID),
       reviewRoot: (input) => SessionDelegation.reviewRoot(db, input.sessionID),
       reviewEvidence: (input) => SessionReviewEvidence.review(reviewEvidence, input),
       stateCheckpoint: {
@@ -704,6 +711,8 @@ export const requirements = LayerNode.group([
   Artifact.node,
   AISDK.node,
   Automation.node,
+  AutomationPluginTrigger.node,
+  SessionActivity.node,
   Provider.node,
   Model.node,
   Command.node,

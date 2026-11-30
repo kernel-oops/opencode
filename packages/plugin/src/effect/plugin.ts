@@ -4,6 +4,7 @@ import type { Effect, Scope } from "effect"
 import type { PluginOptions } from "../options.js"
 import type { App } from "../app.js"
 import type { AgentDomain } from "./agent.js"
+import type { RegisterTrigger } from "./automation.js"
 import type { ExperimentalArtifactDomain } from "./artifact.js"
 import type { AISDKDomain } from "./aisdk.js"
 import type { CommandDomain } from "./command.js"
@@ -39,7 +40,9 @@ export interface Context {
     readonly generate: Omit<ExperimentalGenerateApi<unknown>, "video">
     readonly artifact: ExperimentalArtifactDomain
     /** Create, list and delete automations. Creation fails while automations are off where they would run. */
-    readonly automation: Pick<ExperimentalApi<unknown>["automation"], "create" | "list" | "delete">
+    readonly automation: Pick<ExperimentalApi<unknown>["automation"], "create" | "list" | "delete"> & {
+      readonly trigger: RegisterTrigger
+    }
   }
   readonly integration: IntegrationDomain
   readonly mcp: MCPDomain

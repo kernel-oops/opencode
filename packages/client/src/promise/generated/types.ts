@@ -428,6 +428,8 @@ export type SessionStatus =
     }
   | { type: "busy" }
 
+export type SessionActivityState = "busy" | "settled" | "recovering"
+
 export type PersistentPtyHandoff = { directory: string; instanceID: string; ticket: string; expiresAt: number }
 
 export type AutomationID = string
@@ -439,6 +441,8 @@ export type AutomationDuration = string
 export type AutomationTriggerCron = { type: "cron"; cron: string; tz?: string }
 
 export type AutomationTriggerEvent = { type: "event"; server: string; event: string; args?: { [x: string]: JsonValue } }
+
+export type AutomationTriggerPlugin = { type: "plugin"; name: string; args?: { [x: string]: JsonValue } }
 
 export type AutomationActionCode = { type: "code"; code: string; args?: JsonValue }
 
@@ -2403,6 +2407,15 @@ export type SessionIdle = {
   data: { sessionID: SessionID }
 }
 
+export type SessionActivityChanged = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.activity"
+  location?: LocationRef
+  data: { sessionID: SessionID; state: SessionActivityState }
+}
+
 export type TuiPromptAppend = {
   id: EventID
   created: number
@@ -2663,6 +2676,7 @@ export type AutomationTrigger =
   | AutomationTriggerEvery
   | AutomationTriggerCron
   | AutomationTriggerEvent
+  | AutomationTriggerPlugin
 
 export type ArtifactContent = { info: ArtifactInfo; files: { [x: string]: string } }
 
@@ -3456,6 +3470,7 @@ export type V2Event =
   | ArtifactUpdated
   | SessionStatusUpdated
   | SessionIdle
+  | SessionActivityChanged
   | TuiPromptAppend
   | TuiCommandExecute
   | TuiToastShow
@@ -5092,6 +5107,7 @@ export type EventSubscribeInput = {
         | "artifact.updated"
         | "session.status"
         | "session.idle"
+        | "session.activity"
         | "tui.prompt.append"
         | "tui.command.execute"
         | "tui.toast.show"
@@ -5229,6 +5245,7 @@ export type ExperimentalAutomationCreateInput = {
         readonly event: string
         readonly args?: { readonly [x: string]: JsonValue }
       }
+    | { readonly type: "plugin"; readonly name: string; readonly args?: { readonly [x: string]: JsonValue } }
   readonly action:
     | {
         readonly type: "prompt"

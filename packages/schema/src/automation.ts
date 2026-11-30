@@ -60,7 +60,19 @@ export const Event = Schema.Struct({
 }).annotate({ identifier: "Automation.Trigger.Event" })
 export interface Event extends Schema.Schema.Type<typeof Event> {}
 
-export const Trigger = Schema.Union([At, Every, Cron, Event]).pipe(
+/**
+ * Fork: runs when a plugin that registered trigger `name` in the automation's directory says so. The plugin decides
+ * when to fire and what position to keep; core keeps expiry (required), pausing, a 10-fires-in-10-minutes breaker and
+ * at most one run per fire.
+ */
+export const Plugin = Schema.Struct({
+  type: Schema.tag("plugin"),
+  name: Schema.NonEmptyString,
+  args: Schema.Record(Schema.String, Schema.Json).pipe(optional),
+}).annotate({ identifier: "Automation.Trigger.Plugin" })
+export interface Plugin extends Schema.Schema.Type<typeof Plugin> {}
+
+export const Trigger = Schema.Union([At, Every, Cron, Event, Plugin]).pipe(
   Schema.toTaggedUnion("type"),
   Schema.annotate({ identifier: "Automation.Trigger" }),
 )
@@ -211,7 +223,7 @@ export const Request = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1)).annotate({ description: "A short label shown in lists." }),
   trigger: Trigger.annotate({
     description:
-      'When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery.',
+      'When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery, or { type: "plugin", name, args? } for a trigger a plugin provides, such as { type: "plugin", name: "idle", args: { when: { all: ["ses_A", "ses_B"] } } } (needs expires).',
   }),
   action: ActionInput.annotate({
     description:

@@ -2710,6 +2710,7 @@ export type EventSubscribeInput = {
         | "artifact.updated"
         | "session.status"
         | "session.idle"
+        | "session.activity"
         | "tui.prompt.append"
         | "tui.command.execute"
         | "tui.toast.show"

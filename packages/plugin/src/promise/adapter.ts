@@ -12,6 +12,7 @@ import { AssertInput } from "../permission.js"
 import type { Plugin } from "./plugin.js"
 import type { Info, ToolHooks } from "./tool.js"
 import type { RpcDomain, RpcHandlers } from "./rpc.js"
+import { adapt as adaptForkHooks } from "./automation.js"
 
 type HostRegistration = { readonly dispose: Effect.Effect<void> }
 type Registration = { readonly dispose: () => Promise<void> }
@@ -266,6 +267,7 @@ export function fromPromise(plugin: Plugin) {
           }))
 
         const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(runtime)(effect)
+        const fork = adaptForkHooks({ trigger: host.experimental.automation.trigger, activity: host.session.activity }, run, register)
 
         const promiseExecutor =
           (execute: Tool.Info["execute"]): Info["execute"] =>
@@ -425,6 +427,7 @@ export function fromPromise(plugin: Plugin) {
               create: adaptApiMethod(ExperimentalEndpoints["automation.create"], host.experimental.automation.create),
               list: adaptApiMethod(ExperimentalEndpoints["automation.list"], host.experimental.automation.list),
               delete: adaptApiMethod(ExperimentalEndpoints["automation.delete"], host.experimental.automation.delete),
+              trigger: fork.trigger,
             },
           },
           generate: {
@@ -705,6 +708,7 @@ export function fromPromise(plugin: Plugin) {
               ),
           },
           session: {
+            activity: fork.activity,
             reviewRoot: (input) => run(host.session.reviewRoot(input)),
             reviewEvidence: (input) => run(host.session.reviewEvidence(input)),
             stateCheckpoint: {

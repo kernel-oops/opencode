@@ -82,12 +82,12 @@ export const Plugin = {
         editor.namespace({
           name: "automation",
           description:
-            "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron or when a connected MCP server pushes an event. Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
+            "Schedule recurring or one-off jobs (cron jobs, timers, reminders). Each one runs a prompt or Code Mode action at a time, every interval, on a cron, when a connected MCP server pushes an event, or on a trigger a plugin provides (such as idle sessions). Use these when the user asks you to schedule, remind, repeat or check back on something, instead of waiting, sleeping or polling.",
         })
         editor.add({
           name: "create",
           description:
-            "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
+            "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, when an MCP server sends an event, or on a plugin trigger such as idle sessions.",
           input: Automation.Request,
           output: View,
           options: { namespace: "automation", codemode: true },
@@ -192,7 +192,9 @@ function summary(view: View) {
         ? `every ${view.trigger.every}`
         : view.trigger.type === "cron"
           ? `cron "${view.trigger.cron}"`
-          : `on ${view.trigger.server} ${view.trigger.event}`
+          : view.trigger.type === "plugin"
+            ? `on plugin trigger ${view.trigger.name} ${JSON.stringify(view.trigger.args ?? {})}`
+            : `on ${view.trigger.server} ${view.trigger.event}`
   const action =
     view.action.type === "prompt"
       ? `prompt ${view.action.to.session ?? `subagent ${view.action.to.subagent}`}${view.action.delivery ? ` (${view.action.delivery})` : ""}: ${JSON.stringify(clip(view.action.prompt))}`

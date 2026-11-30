@@ -34,10 +34,15 @@ export const AutomationTable = sqliteTable(
     retry_at: integer(),
     /** Code action state persisted across runs. */
     state: text({ mode: "json" }).$type<Schema.Json>(),
-    /** The authorizing agent and resume point. No cursor before the first open; null means no replay. */
+    /**
+     * The authorizing agent and resume point. No cursor before the first open; null means no replay. Fork: a plugin
+     * trigger keeps the position its plugin last emitted, and the times it fired recently, for the breaker.
+     */
     event_position: text({ mode: "json" }).$type<{
-      agent: Agent.ID
+      agent?: Agent.ID
       cursor?: string | null
+      position?: Schema.Json
+      recent?: number[]
     }>(),
     ...Timestamps,
   },

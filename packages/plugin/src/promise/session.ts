@@ -10,6 +10,7 @@ import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { JsonSchema, Types } from "effect"
 import type { ModelHooks } from "./registration.js"
+import type { Activity } from "./automation.js"
 import type { ReviewEvidenceRequest, ReviewEvidenceResult } from "../review-evidence.js"
 import type {
   CheckpointBinding,
@@ -270,6 +271,8 @@ export type SessionDomain = Pick<
       final?: boolean
       metadata?: Record<string, unknown>
     }) => Promise<{ id: SessionMessage.ID }>)
+  /** Fork: whether the Session (with its descendants and background work) is busy, settled or recovering; undefined once deleted. */
+  readonly activity: Activity
   /** Core lineage proof for permission evidence; not an HTTP endpoint or an approval capability. */
   readonly reviewRoot: (input: { sessionID: Session.ID }) => Promise<{ complete: boolean; sessionID?: Session.ID }>
   readonly hook: ModelHooks<SessionHooks>
