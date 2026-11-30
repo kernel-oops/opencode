@@ -49,12 +49,14 @@ export const missingDirectory = "/missing"
 export const folders = { missingNow: false }
 /** What a real execution's turn does, per Session; by default it only takes its pending input. */
 export const turns = new Map<Session.ID, Effect.Effect<void>>()
+/** The mocked execution's running turns, set by `busy` and `finish`. */
+const running = new Set<Session.ID>()
 
 const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
-    active: Effect.sync(() => new Set()),
-    isActive: () => Effect.succeed(false),
+    active: Effect.sync(() => new Set(running)),
+    isActive: (id) => Effect.sync(() => running.has(id)),
     resume: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     wake: () => Effect.void,
@@ -136,7 +138,7 @@ const locations = makeGlobalNode({
   deps: [App.node, Bus.node, Database.node, SessionStore.node, PermissionSaved.node, Project.node],
 })
 
-/** A mocked SessionExecution: nothing is ever active. */
+/** A mocked SessionExecution: only turns started with `busy` are active. */
 export const it = testEffect(
   AppNodeBuilder.build(
     LayerNode.group([
@@ -190,6 +192,7 @@ export const insertSession = (id: Session.ID, directory = enabledDirectory, pare
 export const reset = Effect.sync(() => {
   folders.missingNow = false
   turns.clear()
+  running.clear()
 })
 
 /** Yields, a bounded number of times, until `done` holds. */
@@ -200,6 +203,7 @@ export const drain = Effect.repeat(Effect.yieldNow, { times: 1000 })
 /** Starts a turn as the mocked execution sees it: the durable claim, then the started event. */
 export const busy = (id: Session.ID) =>
   Effect.gen(function* () {
+    running.add(id)
     yield* SessionStore.Service.use((store) => store.claim(id))
     yield* Bus.Service.use((bus) => bus.publish(SessionEvent.Execution.Started, { sessionID: id }))
   })
@@ -207,6 +211,7 @@ export const busy = (id: Session.ID) =>
 export const finish = (id: Session.ID) =>
   Effect.gen(function* () {
     yield* SessionStore.Service.use((store) => store.release(id))
+    running.delete(id)
     yield* Bus.Service.use((bus) => bus.publish(SessionEvent.Execution.Succeeded, { sessionID: id }))
   })
 /** A turn too short to be seen running: only its events arrive. */

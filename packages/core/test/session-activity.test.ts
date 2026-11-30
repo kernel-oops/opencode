@@ -14,6 +14,7 @@ import { SessionActivity } from "@opencode/core/session/activity"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionInboxTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { SessionActivityEvent } from "@opencode/schema/session-activity-event"
@@ -134,6 +135,27 @@ describe("SessionActivity", () => {
       yield* blink(worker)
       yield* drain
       expect(seen).toEqual(["session.activity", "session.activity"])
+      // Input that no event announces, first seen by a `get` running in the worker's own Location.
+      const { db } = yield* Database.Service
+      yield* db
+        .insert(SessionInboxTable)
+        .values({
+          id: SessionMessage.ID.make("msg_activity_silent"),
+          session_id: worker,
+          type: "user",
+          payload: {} as never,
+          delivery: "queue",
+          enqueued_seq: 1,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      expect(
+        yield* state(worker).pipe(
+          Effect.provide(locations.get(LocationServiceMap.canonical({ directory: AbsolutePath.make(otherDirectory) }))),
+        ),
+      ).toBe("busy")
+      yield* drain
+      expect(seen).toEqual(["session.activity", "session.activity", "session.activity"])
     }),
   )
 
@@ -144,7 +166,7 @@ describe("SessionActivity", () => {
         yield* family
         // As a killed server leaves it: the child's turn is claimed but nothing runs it.
         yield* SessionStore.Service.use((store) => store.claim(child))
-        expect(yield* state(child)).toBe("busy")
+        expect(yield* state(child)).toBe("recovering")
         expect(yield* state(parent)).toBe("recovering")
         // Recovery picks it up; when that turn ends the parent has settled.
         yield* busy(child)
@@ -154,6 +176,7 @@ describe("SessionActivity", () => {
       }),
     )
 
+    // Review 4, controller decision: a worker that died in the restart reads settled once the grace is over.
     it.effect("stale claims and durable running jobs stop counting after the boot grace", () =>
       Effect.gen(function* () {
         yield* reset
@@ -178,12 +201,14 @@ describe("SessionActivity", () => {
           .pipe(Effect.orDie)
         const seen = yield* recordActivity
         expect(yield* state(parent)).toBe("recovering")
+        expect(yield* state(child)).toBe("recovering")
         expect(yield* state(a)).toBe("recovering")
         yield* TestClock.adjust(SessionActivity.BOOT_GRACE)
         yield* drain
         expect(yield* state(a)).toBe("settled")
+        expect(yield* state(child)).toBe("settled")
         expect(yield* state(parent)).toBe("settled")
-        expect(seen).toEqual([`${parent}:settled`, `${a}:settled`])
+        expect(seen.toSorted()).toEqual([`${a}:settled`, `${child}:settled`, `${parent}:settled`].toSorted())
       }),
     )
   })
@@ -245,6 +270,69 @@ describe("SessionActivity", () => {
         yield* TestClock.adjust(SessionActivity.RECONCILE)
         yield* settle(Effect.sync(() => seen.includes(`${parent}:settled`)))
         expect(yield* state(parent)).toBe("settled")
+      }),
+    )
+
+    // Review 1 (F1): the notice of a descendant's finished shell starts the descendant's turn; its ancestor stays busy.
+    itReal.effect("a descendant's admitted shell notice keeps its ancestor busy until the notice turn ends", () =>
+      Effect.gen(function* () {
+        yield* reset
+        yield* family
+        const execution = yield* SessionExecution.Service
+        const jobs = yield* Job.Service
+        const done = yield* Deferred.make<void>()
+        yield* jobs.start({
+          id: "job_activity_child_shell",
+          type: "shell",
+          recovery: { kind: "shell", sessionID: child, shellID: "sh_child", command: "sleep 60" },
+          background: true,
+          run: Deferred.await(done).pipe(Effect.as("ok")),
+        })
+        expect(yield* state(parent)).toBe("busy")
+        const seen = yield* recordActivity
+        yield* Deferred.succeed(done, undefined)
+        yield* jobs.wait({ id: "job_activity_child_shell" })
+        // The notice, as shell.ts admits it once the job has settled.
+        const gate = yield* Deferred.make<void>()
+        turns.set(child, Deferred.await(gate))
+        yield* Session.Service.use((sessions) => sessions.prompt({ sessionID: child, text: "shell finished" }))
+        yield* settle(execution.isActive(child))
+        yield* drain
+        expect(seen.filter((item) => item.startsWith(parent))).not.toContain(`${parent}:settled`)
+        expect(yield* state(parent)).toBe("busy")
+        turns.delete(child)
+        yield* Deferred.succeed(gate, undefined)
+        yield* idleNow(child)
+        yield* drain
+        yield* TestClock.adjust(SessionActivity.RECONCILE)
+        yield* settle(is(parent, "settled"))
+        expect(seen.filter((item) => item.startsWith(parent))).toEqual([`${parent}:settled`])
+      }),
+    )
+
+    // Review 1 (F2) and 3: input to an idle child makes a settled parent busy, never busy then settled; and a change
+    // first seen by `get` is still published.
+    itReal.effect("input to an idle descendant is busy for its ancestor, and get publishes what it sees first", () =>
+      Effect.gen(function* () {
+        yield* reset
+        yield* family
+        const execution = yield* SessionExecution.Service
+        expect(yield* state(parent)).toBe("settled")
+        const seen = yield* recordActivity
+        const gate = yield* Deferred.make<void>()
+        turns.set(child, Deferred.await(gate))
+        yield* Session.Service.use((sessions) => sessions.prompt({ sessionID: child, text: "work" }))
+        yield* settle(execution.isActive(child))
+        yield* drain
+        expect(seen.filter((item) => item.startsWith(parent))).toEqual([`${parent}:busy`])
+        turns.delete(child)
+        yield* Deferred.succeed(gate, undefined)
+        yield* idleNow(child)
+        yield* drain
+        // No reconcile pass yet: the child left `active` with no event, so `get` sees it first.
+        expect(yield* state(parent)).toBe("settled")
+        yield* drain
+        expect(seen.filter((item) => item.startsWith(parent))).toEqual([`${parent}:busy`, `${parent}:settled`])
       }),
     )
 

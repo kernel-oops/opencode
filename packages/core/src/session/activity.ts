@@ -12,9 +12,8 @@ import { Session } from "../session.js"
 import { SessionBackground } from "./background.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
-import { SessionInbox } from "./inbox.js"
 import type { SessionSchema } from "./schema.js"
-import { SessionTable } from "./sql.js"
+import { SessionInboxTable, SessionTable } from "./sql.js"
 
 /**
  * Fork (B22' hook B): one authoritative answer to "has this Session anything left to run", counting its descendants
@@ -146,10 +145,18 @@ const layer = Layer.effect(
       return false
     })
 
+    /** Input waiting in the inbox of the Session or a descendant: its turn is about to start. */
+    const pending = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const rows = yield* db.selectDistinct({ id: SessionInboxTable.session_id }).from(SessionInboxTable).all().pipe(Effect.orDie)
+      for (const { id } of rows) if (id === sessionID || (yield* ancestry(id)).includes(sessionID)) return true
+      return false
+    })
+
     /**
      * `ended` is a Session whose terminal event is being handled: it is published while the execution still settles,
      * so it no longer counts for its own Session. Its ancestors keep counting it until it leaves `active`, because a
-     * settling child's report is not in their inbox yet.
+     * settling child's report is not in their inbox yet. A durable claim is not read: in this process every claim is
+     * in `active`, so one that is not is from before the restart, and only the boot grace counts it.
      */
     const compute = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, ended?: SessionSchema.ID) {
       const row = yield* claimed(sessionID)
@@ -157,10 +164,7 @@ const layer = Layer.effect(
       const active = yield* execution.active
       const background = yield* SessionBackground.outstanding(jobs, lookup, sessionID, active)
       const busy =
-        row.claimed !== null ||
-        (active.has(sessionID) && sessionID !== ended) ||
-        (yield* SessionInbox.nextPromotable(db, sessionID, "input")) !== undefined ||
-        background.length > 0
+        (active.has(sessionID) && sessionID !== ended) || background.length > 0 || (yield* pending(sessionID))
       const state: State = busy ? "busy" : (yield* recovering(sessionID)) ? "recovering" : "settled"
       return { state, background } satisfies Activity
     })
@@ -184,7 +188,7 @@ const layer = Layer.effect(
       if (known.get(sessionID) !== next.state) yield* emit(sessionID, next.state)
     })
 
-    const onEvent = (sessionID: SessionSchema.ID, kind: "busy" | "ended" | "deleted") =>
+    const onEvent = (sessionID: SessionSchema.ID, kind: "started" | "input" | "ended" | "deleted") =>
       Effect.gen(function* () {
         if (known.size === 0) return
         if (kind === "deleted") {
@@ -194,7 +198,7 @@ const layer = Layer.effect(
         }
         for (const id of (yield* ancestry(sessionID)).filter((id) => known.has(id))) {
           // A turn may be over before this runs, so a start is announced as busy before the state is read again.
-          if (kind === "busy" && known.get(id) !== "busy") yield* emit(id, "busy")
+          if (kind === "started" && known.get(id) !== "busy") yield* emit(id, "busy")
           yield* refresh(id, kind === "ended" ? sessionID : undefined)
         }
       }).pipe(lock.withPermit)
@@ -214,9 +218,11 @@ const layer = Layer.effect(
             event.data.sessionID,
             event.type === SessionEvent.Deleted.type
               ? "deleted"
-              : event.type === SessionEvent.Execution.Started.type || event.type === SessionEvent.InboxEnqueued.type
-                ? "busy"
-                : "ended",
+              : event.type === SessionEvent.Execution.Started.type
+                ? "started"
+                : event.type === SessionEvent.InboxEnqueued.type
+                  ? "input"
+                  : "ended",
           ).pipe(Effect.catchCause((cause) => Effect.logError("session activity update failed", { cause }))),
         ),
         Effect.forkScoped({ startImmediately: true }),
@@ -235,7 +241,9 @@ const layer = Layer.effect(
       get: (sessionID) =>
         Effect.gen(function* () {
           const activity = yield* compute(sessionID)
-          if (activity) known.set(sessionID, activity.state)
+          // A change seen here first is still announced to the other subscribers.
+          if (activity && known.has(sessionID) && known.get(sessionID) !== activity.state) yield* emit(sessionID, activity.state)
+          else if (activity) known.set(sessionID, activity.state)
           return activity
         }).pipe(lock.withPermit),
     })
