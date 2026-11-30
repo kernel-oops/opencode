@@ -1,6 +1,6 @@
 export * as SessionActivity from "./activity.js"
 
-import { eq, isNotNull } from "drizzle-orm"
+import { eq, gte, isNotNull, or } from "drizzle-orm"
 import { Clock, Context, Effect, Layer, Schedule, Semaphore, Stream } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionActivityEvent } from "@opencode/schema/session-activity-event"
@@ -39,6 +39,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Se
 export const RECONCILE = "30 seconds"
 /** How long work from before a restart may hold its ancestors `recovering` without being picked up. */
 export const BOOT_GRACE = 2 * 60_000
+/**
+ * How long a descendant's undelivered input holds its ancestors busy after admission: long enough for the hand-off to
+ * its turn, short enough that input stranded in a paused or stopped descendant does not keep them busy for ever.
+ */
+export const RECENT_INPUT = 60_000
 const MAX_DEPTH = 64
 
 type Orphan = { readonly ancestors: ReadonlySet<SessionSchema.ID>; readonly pickedUp: Effect.Effect<boolean> }
@@ -145,9 +150,15 @@ const layer = Layer.effect(
       return false
     })
 
-    /** Input waiting in the inbox of the Session or a descendant: its turn is about to start. */
+    /** Input waiting in the inbox of the Session, or recently admitted to a descendant: its turn is about to start. */
     const pending = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-      const rows = yield* db.selectDistinct({ id: SessionInboxTable.session_id }).from(SessionInboxTable).all().pipe(Effect.orDie)
+      const since = (yield* Clock.currentTimeMillis) - RECENT_INPUT
+      const rows = yield* db
+        .selectDistinct({ id: SessionInboxTable.session_id })
+        .from(SessionInboxTable)
+        .where(or(eq(SessionInboxTable.session_id, sessionID), gte(SessionInboxTable.time_created, since)))
+        .all()
+        .pipe(Effect.orDie)
       for (const { id } of rows) if (id === sessionID || (yield* ancestry(id)).includes(sessionID)) return true
       return false
     })

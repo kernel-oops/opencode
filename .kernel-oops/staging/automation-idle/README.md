@@ -7,7 +7,7 @@ tools.automation.create({ name: "Workers done", trigger: { type: "plugin", name:
 ```
 
 - `when`: a session ID, or `{ all: [...] }` / `{ any: [...] }`, at most three groups deep and 20 IDs. Every session must exist and be in the automation's project (checked at creation).
-- Idle means core's `session.activity` is `settled` (no turn, no queued input, no running subagents or shells of the session or its descendants) or the session is deleted. `busy` is not idle; `recovering` keeps the stored state (see reopening below).
+- Idle means core's `session.activity` is `settled` (no turn, no queued input, no running subagents or shells of the session or its descendants; a descendant's undelivered input counts only for 60 s after admission) or the session is deleted. `busy` is not idle; `recovering` keeps the stored state (see reopening below).
 - It fires when the condition becomes true, and again only after it was false. The prompt target's turns (the creator's for code, shell and subagent actions) and those of their ancestors never re-arm it.
 - A condition that is already true when the automation is created fires at once.
 - Reopening (restart, reload, resume) fires only on a real change: a session stored busy that is now settled, or a watched session that finished a run after the last fire (`time.idle > firedAt`) while the condition was false without it. The restart itself is never an edge: `recovering` (work from before the restart, for up to 2 minutes) counts as the stored state, so the end of that grace fires only for a session that was busy when the server stopped, which is true: its work died with the restart.

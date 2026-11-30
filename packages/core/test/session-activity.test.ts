@@ -1,7 +1,7 @@
 // Fork (B22' hook B): the acceptance tests of the session activity service. The idle trigger's review findings live
 // here now: R1 (a settling child's report), the boot rule, short turns, descendants and background work.
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Stream } from "effect"
+import { Clock, Deferred, Effect, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -156,6 +156,32 @@ describe("SessionActivity", () => {
       ).toBe("busy")
       yield* drain
       expect(seen).toEqual(["session.activity", "session.activity", "session.activity"])
+    }),
+  )
+
+  // Re-review: input stranded in a descendant (paused, stopped, never delivered) holds its ancestors only briefly.
+  it.effect("a descendant's old undelivered input does not keep its ancestor busy; the session's own does", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* family
+      const { db } = yield* Database.Service
+      yield* db
+        .insert(SessionInboxTable)
+        .values({
+          id: SessionMessage.ID.make("msg_activity_stranded"),
+          session_id: child,
+          type: "user",
+          payload: {} as never,
+          delivery: "queue",
+          enqueued_seq: 1,
+          time_created: yield* Clock.currentTimeMillis,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      expect(yield* state(parent)).toBe("busy")
+      yield* TestClock.adjust(SessionActivity.RECENT_INPUT + 1)
+      expect(yield* state(parent)).toBe("settled")
+      expect(yield* state(child)).toBe("busy")
     }),
   )
 
