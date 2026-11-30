@@ -43,7 +43,7 @@ const fake = Effect.fnUntraced(function* (sessions: Record<string, Fake>) {
   const remove = (id: string) =>
     Effect.gen(function* () {
       delete sessions[id]
-      yield* PubSub.publish(events, { data: { sessionID: id, state: "settled" } })
+      yield* PubSub.publish(events, { data: { sessionID: id, state: "settled" as State } })
       yield* drain
     })
   return { ctx, set, remove, sessions }
