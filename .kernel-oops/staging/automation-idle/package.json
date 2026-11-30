@@ -1,0 +1,9 @@
+{
+  "name": "opencode-automation-idle",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./index.ts" },
+  "peerDependencies": { "@opencode/plugin": "2.4.1", "@opencode/schema": "2.4.1", "effect": "4.0.6" },
+  "scripts": { "test": "bun test", "typecheck": "bun check --no-script" }
+}
