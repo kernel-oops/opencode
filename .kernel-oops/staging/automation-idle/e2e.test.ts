@@ -1,15 +1,20 @@
 // The idle plugin on real core: plugin triggers (hook A), session activity (hook B) and real Session execution.
 import { describe, expect } from "bun:test"
+import { eq } from "drizzle-orm"
 import { Deferred, Effect, Fiber } from "effect"
 import { TestClock } from "effect/testing"
 import { Automation } from "../../../packages/core/src/automation"
 import { AutomationPluginTrigger } from "../../../packages/core/src/automation/plugin-trigger"
+import { AutomationTable } from "../../../packages/core/src/automation/sql"
 import { Bus } from "../../../packages/core/src/bus"
+import { Database } from "../../../packages/core/src/database/database"
 import { Job } from "../../../packages/core/src/job"
+import { JobTable } from "../../../packages/core/src/job/sql"
 import { AbsolutePath } from "../../../packages/core/src/schema"
 import { Session } from "../../../packages/core/src/session"
 import { SessionActivity } from "../../../packages/core/src/session/activity"
 import { SessionExecution } from "../../../packages/core/src/session/execution"
+import { SessionMessage } from "../../../packages/core/src/session/message"
 import { SubagentJob } from "../../../packages/core/src/session/subagent-job"
 import { SessionActivityEvent } from "../../../packages/schema/src/session-activity-event"
 import {
@@ -146,6 +151,87 @@ describe("automation-idle on real core", () => {
       yield* jobs.wait({ id: "job_e2e_shell" })
       yield* Session.Service.use((sessions) => sessions.prompt({ sessionID: parent, text: "shell finished" }))
       yield* settle(runs(automations, automation.id).pipe(Effect.map((n) => n === 1)))
+      yield* Fiber.interrupt(runner)
+    }),
+  )
+
+  // Review 1 (F1): a watched parent whose child's background shell finished does not fire while the notice turn runs.
+  itReal.effect("a descendant's shell notice turn holds its watched ancestor until it ends", () =>
+    Effect.gen(function* () {
+      const { automations, runner } = yield* start
+      const execution = yield* SessionExecution.Service
+      const jobs = yield* Job.Service
+      const done = yield* Deferred.make<void>()
+      yield* jobs.start({
+        id: "job_e2e_child_shell",
+        type: "shell",
+        recovery: { kind: "shell", sessionID: child, shellID: "sh_e2e_child", command: "sleep 60" },
+        background: true,
+        run: Deferred.await(done).pipe(Effect.as("ok")),
+      })
+      const automation = yield* create(automations, parent)
+      yield* drain
+      yield* Deferred.succeed(done, undefined)
+      yield* jobs.wait({ id: "job_e2e_child_shell" })
+      const gate = yield* Deferred.make<void>()
+      turns.set(child, Deferred.await(gate))
+      yield* Session.Service.use((sessions) => sessions.prompt({ sessionID: child, text: "shell finished" }))
+      yield* settle(execution.isActive(child))
+      yield* drain
+      expect(yield* runs(automations, automation.id)).toBe(0)
+      turns.delete(child)
+      yield* Deferred.succeed(gate, undefined)
+      yield* idleNow(child)
+      yield* TestClock.adjust("30 seconds")
+      yield* settle(runs(automations, automation.id).pipe(Effect.map((n) => n === 1)))
+      expect(yield* runs(automations, automation.id)).toBe(1)
+      yield* Fiber.interrupt(runner)
+    }),
+  )
+
+  // Review 2 (probe B): a stale durable job under the watched session holds it `recovering` for the boot grace; the end
+  // of the grace is no edge, because the session was settled when the server stopped.
+  itReal.effect("the end of the boot grace does not fire for a session stored settled", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* insertSession(sessionID)
+      yield* insertSession(target)
+      yield* insertSession(parent)
+      yield* load
+      const automations = yield* Automation.Service
+      const { db } = yield* Database.Service
+      const automation = yield* create(automations, parent)
+      // As the row stood at shutdown: the parent was idle and the automation had fired for it.
+      yield* db
+        .update(AutomationTable)
+        .set({ event_position: { position: { fired: true, firedAt: 0, last: { [parent]: "settled" } } } })
+        .where(eq(AutomationTable.id, automation.id))
+        .run()
+        .pipe(Effect.orDie)
+      // One of the durable running jobs plain `serve` never recovers.
+      yield* db
+        .insert(JobTable)
+        .values({
+          notification_id: SessionMessage.ID.make("msg_e2e_stale"),
+          id: "job_e2e_stale",
+          session_id: parent,
+          kind: "shell",
+          status: "running",
+          recovery: { kind: "shell", sessionID: parent, shellID: "sh_e2e_stale", command: "sleep 60" },
+          time_created: 0,
+          time_updated: 0,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* drain
+      expect(yield* SessionActivity.Service.use((activity) => activity.get(parent))).toMatchObject({ state: "recovering" })
+      for (let i = 0; i < 6; i++) {
+        yield* TestClock.adjust("30 seconds")
+        yield* drain
+      }
+      expect(yield* SessionActivity.Service.use((activity) => activity.get(parent))).toMatchObject({ state: "settled" })
+      expect(yield* runs(automations, automation.id)).toBe(0)
       yield* Fiber.interrupt(runner)
     }),
   )

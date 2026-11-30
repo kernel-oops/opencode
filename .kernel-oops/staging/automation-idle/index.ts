@@ -82,14 +82,19 @@ export const provider = (ctx: Context): TriggerProvider => ({
         let current: Position = stored ?? { fired: false }
         // Activity as last seen; "gone" for a deleted Session, which has nothing left to run.
         const states = new Map<string, string>()
-        const idle = (id: string) => states.get(id) === "settled" || states.get(id) === "gone"
-        // Only Sessions seen in this open: one not read yet must not be stored as busy.
-        const last = () =>
-          Object.fromEntries([...states.keys()].map((id) => [id, idle(id) ? "settled" : "busy"] as const))
-        // Whether the condition held when last evaluated. On the first open nothing was seen, so a condition that is
-        // already true fires. On a reopen the stored states stand in, an unknown Session counting as settled: only a
-        // stored busy Session that is now settled can make a new edge, never the restart itself.
-        let before = stored ? holds(when, (id) => stored.last?.[id] !== "busy") : false
+        // Not read yet, or `recovering` (work from before a restart that may or may not resume), tells nothing: the
+        // stored state stands, an unknown Session counting as settled on a reopen and as busy on the first open. So
+        // the end of the boot grace is an edge only for a Session that was busy when the server stopped.
+        const idle = (id: string): boolean => {
+          const state = states.get(id)
+          if (state === undefined || state === "recovering")
+            return (current.last?.[id] ?? (stored ? "settled" : "busy")) === "settled"
+          return state === "settled" || state === "gone"
+        }
+        const last = () => Object.fromEntries([...watched].map((id) => [id, idle(id) ? "settled" : "busy"] as const))
+        // Whether the condition held when last evaluated. On the first open it is false, so a condition that is
+        // already true fires; on a reopen only a stored busy Session that is now settled can make a new edge.
+        let before = holds(when, idle)
         const opened: TriggerUpdate[] = []
         // Closed for a while (a reload or restart) after firing: a watched Session that finished a run since then
         // re-arms it, if the condition is false with that Session busy. So a missed edge is not lost, and a still-true
@@ -120,7 +125,6 @@ export const provider = (ctx: Context): TriggerProvider => ({
             current = next
             return [{ position: current }] as TriggerUpdate[]
           }
-          // `recovering` reads as busy: work from before a restart may still wake these Sessions.
           if (edge) {
             current = { fired: true, firedAt: yield* Clock.currentTimeMillis, last: last() }
             return [{ position: current, fire: true }] as TriggerUpdate[]

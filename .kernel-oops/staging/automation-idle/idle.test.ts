@@ -101,7 +101,7 @@ describe("automation-idle", () => {
     }),
   )
 
-  it.effect("evaluates any and nested conditions, and recovering reads as busy", () =>
+  it.effect("evaluates any and nested conditions, and recovering on a first open reads as busy", () =>
     Effect.gen(function* () {
       const { ctx, set } = yield* fake({
         ses_a: { state: "busy" },
@@ -233,6 +233,27 @@ describe("automation-idle", () => {
         yield* set("ses_a", "settled")
         const second = yield* open(ctx, "ses_a", { position: first.last() })
         expect(second.fires()).toBe(1)
+      }),
+    )
+
+    // Review 2: `recovering` tells nothing, so the end of the boot grace is no edge for a session stored settled.
+    it.effect("the end of the boot grace fires only for a session stored busy", () =>
+      Effect.gen(function* () {
+        for (const [position, fires] of [
+          [{ fired: true, firedAt: 100, last: { ses_a: "settled" } }, 0],
+          [{ fired: false, last: { ses_a: "settled" } }, 0],
+          [{ fired: false, last: { ses_a: "busy" } }, 1],
+        ] as const) {
+          const { ctx, set } = yield* fake({ ses_a: { state: "recovering", idle: 0 } })
+          const run = yield* open(ctx, "ses_a", { position })
+          yield* TestClock.adjust("30 seconds")
+          yield* drain
+          expect(run.fires()).toBe(0)
+          expect(run.last() ?? position).toMatchObject({ fired: position.fired })
+          yield* set("ses_a", "settled")
+          expect(run.fires()).toBe(fires)
+          yield* run.close
+        }
       }),
     )
 
