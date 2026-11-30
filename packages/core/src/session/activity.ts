@@ -224,6 +224,8 @@ const layer = Layer.effect(
         SessionEvent.Deleted,
       ])
       .pipe(
+        // A turn cut by shutdown keeps its claim for the restart to resume: it has not settled.
+        Stream.filter((event) => !(event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown")),
         Stream.runForEach((event) =>
           onEvent(
             event.data.sessionID,

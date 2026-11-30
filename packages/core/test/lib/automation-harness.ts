@@ -214,6 +214,12 @@ export const finish = (id: Session.ID) =>
     running.delete(id)
     yield* Bus.Service.use((bus) => bus.publish(SessionEvent.Execution.Succeeded, { sessionID: id }))
   })
+/** Shutdown cuts a turn as the mocked execution sees it: it leaves `active` and keeps its claim. */
+export const shutdown = (id: Session.ID) =>
+  Effect.gen(function* () {
+    running.delete(id)
+    yield* Bus.Service.use((bus) => bus.publish(SessionEvent.Execution.Interrupted, { sessionID: id, reason: "shutdown" }))
+  })
 /** A turn too short to be seen running: only its events arrive. */
 export const blink = (id: Session.ID) =>
   Bus.Service.use((bus) =>

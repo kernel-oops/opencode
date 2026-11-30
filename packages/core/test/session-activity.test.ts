@@ -32,6 +32,7 @@ import {
   recordActivity,
   reset,
   settle,
+  shutdown,
   turns,
 } from "./lib/automation-harness"
 
@@ -156,6 +157,21 @@ describe("SessionActivity", () => {
       ).toBe("busy")
       yield* drain
       expect(seen).toEqual(["session.activity", "session.activity", "session.activity"])
+    }),
+  )
+
+  // Re-review, smaller point 1: a turn cut by shutdown keeps its claim and is never published as settled.
+  it.effect("a turn interrupted by shutdown is not published as settled", () =>
+    Effect.gen(function* () {
+      yield* reset
+      yield* insertSession(a)
+      expect(yield* state(a)).toBe("settled")
+      const seen = yield* recordActivity
+      yield* busy(a)
+      yield* drain
+      yield* shutdown(a)
+      yield* drain
+      expect(seen).toEqual([`${a}:busy`])
     }),
   )
 
