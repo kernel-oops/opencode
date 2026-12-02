@@ -109,10 +109,6 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
-  ExperimentalSessionNativeTestGetInput,
-  ExperimentalSessionNativeTestGetOutput,
-  ExperimentalSessionNativeTestPutInput,
-  ExperimentalSessionNativeTestPutOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -893,27 +889,6 @@ const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (i
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
-const EndpointExperimentalSessionNativeTestGet =
-  (raw: RawClient["server.session"]) => (input: ExperimentalSessionNativeTestGetInput) =>
-    preserveEffect<ExperimentalSessionNativeTestGetOutput>()(
-      raw["session.nativeTest.get"]({ params: { sessionID: input["sessionID"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalSessionNativeTestPut =
-  (raw: RawClient["server.session"]) => (input: ExperimentalSessionNativeTestPutInput) =>
-    preserveEffect<ExperimentalSessionNativeTestPutOutput>()(
-      raw["session.nativeTest.put"]({
-        params: { sessionID: input["sessionID"] },
-        payload: { nativeSteer: input["nativeSteer"], debug: input["debug"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -959,10 +934,6 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
-  nativeTest: {
-    get: EndpointExperimentalSessionNativeTestGet(raw),
-    put: EndpointExperimentalSessionNativeTestPut(raw),
-  },
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),

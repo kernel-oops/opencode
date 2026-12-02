@@ -22,7 +22,6 @@ import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
-import { SessionModelTransport } from "../model-transport.js"
 import { SessionSchema } from "../schema.js"
 import { toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
@@ -66,7 +65,6 @@ interface Input {
   ) => Effect.Effect<{ readonly retry: false } | SessionRunnerRetry.Decision>
   readonly recoverContinuation: boolean
   readonly recoverOverflow: Effect.Effect<boolean>
-  readonly onSteer?: () => void
 }
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
 const STEP_INTERRUPTED = { type: "aborted", message: "Step interrupted" } as const
@@ -79,7 +77,6 @@ export const make = Effect.gen(function* () {
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
   const db = (yield* Database.Service).db
-  const transport = Option.getOrUndefined(yield* Effect.serviceOption(SessionModelTransport.Service))
   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
     const gate = input.steering ?? (yield* SessionInbox.watch(db, input.sessionID))
     if (gate.invalidated()) return Outcome.Steered()
@@ -105,47 +102,6 @@ export const make = Effect.gen(function* () {
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
-    let steered = false
-    const steer =
-      transport && input.prepared.options.webSocket && !input.prepared.budget
-        ? SessionInbox.serialized(
-            input.sessionID,
-            Effect.gen(function* () {
-              const next = yield* SessionInbox.nextPromotable(db, input.sessionID, "steer")
-              const pending = next
-                ? (yield* SessionInbox.list(db, input.sessionID)).find((item) => item.id === next.id)
-                : undefined
-              if (
-                pending?.type !== "user" ||
-                pending.payload.files?.length ||
-                pending.payload.agents?.length ||
-                pending.payload.skills?.length
-              )
-                return
-              yield* transport.steer(
-                input.sessionID,
-                pending.payload.text,
-                publisher.startAssistant().pipe(
-                  Effect.andThen(
-                    bus.publish(SessionEvent.InboxDelivered, { sessionID: input.sessionID, inboxID: pending.id }),
-                  ),
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      steered = true
-                      input.onSteer?.()
-                    }),
-                  ),
-                  Effect.asVoid,
-                ),
-              )
-            }),
-          )
-        : Effect.void
-    const steering = yield* bus.subscribe([SessionEvent.InboxEnqueued, SessionEvent.InboxDeliveryChanged]).pipe(
-      Stream.filter((event) => event.data.sessionID === input.sessionID),
-      Stream.runForEach(() => steer),
-      Effect.forkScoped({ startImmediately: true }),
-    )
     const toolRuns: Array<{
       readonly call: ToolCall
       readonly fiber: Fiber.Fiber<void, Permission.DeclinedError | QuestionTool.CancelledError>
@@ -181,10 +137,7 @@ export const make = Effect.gen(function* () {
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm
-      .stream(input.prepared.request, {
-        ...input.prepared.options,
-        providerObservation: (observation) => publisher.observeProvider(observation),
-      })
+      .stream(input.prepared.request, input.prepared.options)
       .pipe(
         Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
         Stream.runForEach((event) =>
@@ -195,7 +148,6 @@ export const make = Effect.gen(function* () {
             yield* publisher.publish(event)
             if (firstOutputAt === undefined && publisher.record().outputStarted)
               firstOutputAt = yield* Clock.currentTimeMillis
-            if (event.type === "step-start") yield* steer
             if (event.type !== "tool-call" || event.providerExecuted) return
             const owned = yield* gate.guard(
               Effect.gen(function* () {
@@ -233,7 +185,6 @@ export const make = Effect.gen(function* () {
         const awaited = yield* restore(Fiber.await(model)).pipe(Effect.exit)
         if (Exit.isFailure(awaited)) yield* Fiber.interrupt(model)
         const stream = Exit.isSuccess(awaited) ? awaited.value : awaited
-        yield* Fiber.interrupt(steering)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
         if (streamFailure instanceof SessionContextBudget.TargetReached && !publisher.hasStarted())
           return Outcome.BudgetTarget({ assessment: streamFailure.assessment })
@@ -308,8 +259,7 @@ export const make = Effect.gen(function* () {
           input.recoverContinuation &&
           llmFailure?.reason._tag === "Transport" &&
           (llmFailure.reason.recovery === "retry-full" || llmFailure.reason.recovery === "rotate-and-retry-full") &&
-          !recorded.outputStarted &&
-          !steered
+          !recorded.outputStarted
         )
           return Outcome.RecoverFull()
         const retry =
@@ -323,7 +273,7 @@ export const make = Effect.gen(function* () {
                 ),
               )
             : undefined
-        if (llmFailure && llmError && retry?.retry && !recorded.outputStarted && !steered) {
+        if (llmFailure && llmError && retry?.retry && !recorded.outputStarted) {
           // Retry state projects onto the existing assistant, even before it has produced output.
           yield* publisher.startAssistant()
           return Outcome.Retry({ error: llmError, decision: retry })
@@ -382,12 +332,12 @@ export const make = Effect.gen(function* () {
               files,
             })
         }
-        // Output already started (or a steer superseded it): retry into a fresh assistant; replay keeps what ran.
+        // Output already started: retry into a fresh assistant; replay keeps what ran.
         if (
           llmFailure &&
           llmError &&
           retry?.retry &&
-          (record.outputStarted || steered) &&
+          record.outputStarted &&
           tools.declines.length === 0 &&
           !tools.interrupted
         )
@@ -400,10 +350,7 @@ export const make = Effect.gen(function* () {
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
         if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
-        const needsContinuation =
-          steered ||
-          transport?.hasPendingInput(input.sessionID) === true ||
-          (input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation)
+        const needsContinuation = input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
         return Outcome.Completed({ needsContinuation })
       }),

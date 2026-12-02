@@ -62,25 +62,6 @@ waits for the current step boundary; it never pre-empts the client stream or too
 `delivery: "queue"` waits for the idle boundary. Controls such as movement and
 compaction retain their existing safe-boundary behaviour.
 
-Native OpenAI steering is **off by default**. An operator may allow it with
-`providers.openai.settings.nativeSteer: "response.steer"`; an exact session must
-also opt in with `PUT /api/experimental/session/:sessionID/native-test` and
-`{"nativeSteer":"response.steer","debug":false}`. This process-local opt-in is not
-inherited or restored after restart. It selects Responses WebSockets for GPT-6
-only. Set `nativeSteer` to `false` through the same endpoint to opt out.
-
-Plain-text corrections are committed to normal history before sending. Accepted
-steering follows the automatic successor, or supplies required tool results on
-the same connection without repeating the steer. A rejection or disconnect uses
-normal history on the next request: there are no recovery fences or private
-steering deadlines. Already-started tools are not cancelled.
-
-If a steer gets neither an acknowledgement nor a successor, the parent terminal
-waits for the ordinary stream idle timeout (30 minutes by default). With idle
-timeouts disabled, this can wait indefinitely; there is no separate steering
-watchdog. The same limitation applies if admission fails after the driver records
-the steer but before the frame is sent.
-
 `resume: false` (or a hook's `wake: false`) still prevents starting an idle
 runner, but an already-active generation observes durably admitted steering
 input. Held or digest-buffered input is not admitted yet. Callback defaults are
@@ -90,11 +71,8 @@ Only a superseded retry has an informational `session.step.interrupted` terminal
 with reason `steer`, and its assistant message has `interruption: "steer"`. It is
 not a provider error or a completed child-agent result. Partial readable content
 and settled tool results survive replay; incomplete opaque reasoning and response
-continuation state are not used as proof for the rebuilt request. Native steering
-does not interrupt or discard the parent's work; its normal terminal is retained.
-Missing provider usage remains unknown rather than an observed zero. Historical
-native events and diagnostic fields remain decodable for compatibility; legacy
-fence/progress fields in the native-test status are constant false/zero.
+continuation state are not used as proof for the rebuilt request.
+Missing provider usage remains unknown rather than an observed zero.
 
 ### Stale permission reviews
 

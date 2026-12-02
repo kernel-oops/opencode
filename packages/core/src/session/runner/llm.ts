@@ -243,9 +243,6 @@ const layer = Layer.effect(
               next.context,
               step,
               next.steering,
-              () => {
-                step = 0
-              },
               input.interruption,
             )
             return { _tag: "Advanced" as const }
@@ -273,7 +270,6 @@ const layer = Layer.effect(
       first: SessionContext.Loaded,
       step: number,
       firstSteering: SessionInbox.SteeringGate,
-      onSteer: () => void,
       interruption: DrainInput["interruption"],
     ) {
       const sessionID = first.session.id
@@ -434,10 +430,6 @@ const layer = Layer.effect(
             agent: loaded.agent.id,
             model: loaded.model,
             prepared,
-            onSteer: () => {
-              step = 0
-              onSteer()
-            },
             retry: (cause, error, proposed) =>
               retry.decide({
                 cause,

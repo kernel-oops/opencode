@@ -22,7 +22,8 @@ const receipts = {
 }
 const natives = [
   undefined,
-  ...(["nativeInterrupted", "nativeSteered", "nativeAmbiguous", "nativeObserved"] as const).flatMap((flag) =>
+  // Stored B11-B22 native receipts (removed with native steer in B23) must replay like ordinary native data.
+  ...(["nativeObserved"] as const).flatMap((flag) =>
     Object.entries(receipts).map(([receipt, items]) => ({ label: `${flag}/${receipt}`, value: { [flag]: true, completedOutputItems: items } })),
   ),
 ]
@@ -82,7 +83,7 @@ describe("reasoning replay invariant", () => {
       }
     }
     // Guard against a vacuous pass: the matrix must still exercise structured reasoning replay.
-    expect(cases.length).toBe(13 * 2 * 2 * 3 * 2)
+    expect(cases.length).toBe(4 * 2 * 2 * 3 * 2)
     expect(replayedAsReasoning).toBeGreaterThan(0)
     expect(violations.slice(0, 20)).toEqual([])
     expect(violations.length).toBe(0)

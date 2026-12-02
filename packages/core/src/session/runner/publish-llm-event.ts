@@ -5,7 +5,7 @@ import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
 import type { TokenUsage } from "@opencode/schema/token-usage"
-import { Effect, Fiber, Iterable, Schema } from "effect"
+import { Effect, Fiber, Iterable } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { Bus } from "../../bus.js"
 import { SessionEvent } from "../event.js"
@@ -418,7 +418,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   })
 
   const publishStepFailure = Effect.fnUntraced(function* (details?: {
-    readonly nativeAmbiguous?: boolean
     readonly cost?: Money.USD
     readonly tokens?: TokenUsage.Info
     readonly snapshot?: Snapshot.ID
@@ -432,15 +431,8 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
       error: stepFailure,
       finish: stepSettlement?.finish === "content-filter" ? stepSettlement.finish : undefined,
       rawFinish: stepSettlement?.rawFinish,
-      native: details?.nativeAmbiguous ? { ...stepSettlement?.native, nativeAmbiguous: true } : stepSettlement?.native,
+      native: stepSettlement?.native,
       ...details,
-    })
-  })
-
-  const observeProvider = Effect.fnUntraced(function* (observation: Record<string, unknown>) {
-    const state = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(observation)
-    yield* bus.publish(SessionEvent.Step.Observed, {
-      sessionID: input.sessionID, assistantMessageID: yield* startAssistant(), native: state,
     })
   })
 
@@ -629,7 +621,6 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     failAssistant,
     failTool,
     publishStepFailure,
-    observeProvider,
     failUnsettledTools,
     failIncompleteTools,
     hasStarted: () => stepStarted,

@@ -26,9 +26,6 @@ export const capture = (input: {
       message.error ||
       message.interruption ||
       (message.finish !== "stop" && message.finish !== "tool-calls") ||
-      message.native?.nativeInterrupted ||
-      message.native?.nativeSteered ||
-      message.native?.nativeAmbiguous ||
       message.model.providerID !== input.model.ref.providerID ||
       message.model.id !== input.model.ref.id ||
       (message.model.variant ?? "default") !== (input.model.ref.variant ?? "default") ||

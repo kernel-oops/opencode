@@ -858,27 +858,6 @@ describe("SessionProjector", () => {
         ["native", "text", "type"],
         ["executed", "id", "name", "native", "state", "time", "type"],
       ])
-      // Locally persisted acknowledgements use the same upgrade/replay seam, not a second representation.
-      // Seq 3 is the Text.Started publish above.
-      yield* bus.replay({
-        id: Event.ID.make("evt_legacy_observed"), type: "session.step.observed.1", seq: 4,
-        created: 0, aggregateID: sessionID,
-        data: { sessionID, assistantMessageID: assistantID, providerState: {
-          nativeObserved: true, completedOutputItems: [{ type: "message", id: "acknowledged" }],
-        } },
-      })
-      yield* bus.replay({
-        id: Event.ID.make("evt_legacy_native_ended"), type: "session.step.native-ended.1", seq: 5,
-        created: 0, aggregateID: sessionID,
-        data: { sessionID, assistantMessageID: assistantID, protocol: "response.steer", boundary: "steered",
-          finish: "stop", providerState: { nativeSteered: true, responseId: "legacy_response" } },
-      })
-      const [retained] = yield* store.messages({ sessionID, order: "asc" })
-      expect(retained).toMatchObject({ native: {
-        nativeObserved: true, nativeSteered: true, responseId: "legacy_response",
-        completedOutputItems: [{ type: "message", id: "acknowledged" }],
-      } })
-      expect(retained).not.toHaveProperty("providerState")
     }).pipe(Effect.provide(partRows)),
   )
 

@@ -97,7 +97,6 @@ describe("usage-backed ordinary encrypted reasoning replay", () => {
     "missing-response",
     "missing-item",
     "unfinished",
-    "ambiguous",
     "error",
     "variant",
   ] as const) {
@@ -108,7 +107,6 @@ describe("usage-backed ordinary encrypted reasoning replay", () => {
         ...(failure === "missing-usage" ? { tokens: undefined } : {}),
         ...(failure === "zero-usage" ? { tokens: { ...original.tokens!, output: 0, reasoning: 0 } } : {}),
         ...(failure === "missing-response" ? { native: {} } : {}),
-        ...(failure === "ambiguous" ? { native: { ...original.native, nativeAmbiguous: true } } : {}),
         ...(failure === "error" ? { error: { type: "provider.error", message: "failed" } } : {}),
         ...(failure === "unfinished" ? { time: { created: time.created } } : {}),
         ...(failure === "missing-item"

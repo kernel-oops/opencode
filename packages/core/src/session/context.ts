@@ -31,7 +31,6 @@ import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
-import { SessionNativeTest } from "./native-test.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
@@ -102,16 +101,14 @@ const layer = Layer.effect(
     const skillInstructions = yield* SkillInstructions.Service
     const store = yield* SessionStore.Service
     const registry = yield* Tool.Service
-    const nativeTest = yield* SessionNativeTest.Service
     const services = yield* CodeModeTool.services
     const api = yield* CodeModeApi.Service
     const websearch = yield* WebSearch.Service
 
-    const available = model.available
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    ) => models.resolve(session, available, request)
+    ) => models.resolve(session, model.available, request)
 
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
@@ -217,15 +214,7 @@ const layer = Layer.effect(
     })
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
-      // Only the primary execution reads its immutable native test snapshot; auxiliary resolutions never do.
-      const policy = nativeTest.policy(selection.session.id)
-      const model = yield* models.resolve(
-        selection.session,
-        available,
-        { kind: "primary", agent: selection.agent.id },
-        policy.nativeSteer === false ? undefined : { nativeSteer: policy.nativeSteer },
-      )
-      if (model.nativeTest) nativeTest.resolved(selection.session.id, model.transport ?? "http", model.nativeTest)
+      const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
       const history = yield* SessionHistory.entriesForRunner(
         db,
         selection.session.id,
@@ -283,7 +272,6 @@ export const node = makeLocationNode({
     ReferenceInstructions.node,
     SessionRunnerModel.node,
     SessionModelRequest.node,
-    SessionNativeTest.node,
     SessionStore.node,
     SkillInstructions.node,
     Tool.node,

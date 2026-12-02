@@ -632,232 +632,6 @@ export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
 
-export type ExperimentalSessionNativeTestGetInput = { readonly sessionID: Session.ID }
-export type ExperimentalSessionNativeTestGetOutput = {
-  readonly sessionID: Session.ID
-  readonly serverRun: string
-  readonly requested: { readonly nativeSteer: false | "response.steer"; readonly debug: false | "metadata" }
-  readonly effective: { readonly nativeSteer: false | "response.steer"; readonly debug: false | "metadata" }
-  readonly pending: boolean
-  readonly supported: boolean
-  readonly reason:
-    | "not-requested"
-    | "allowed"
-    | "active"
-    | "allowance-missing"
-    | "protocol-unsupported"
-    | "native-interrupt-conflict"
-    | "model-unavailable"
-  readonly execution?:
-    | {
-        readonly id: number
-        readonly active: boolean
-        readonly settings: { readonly nativeSteer: false | "response.steer"; readonly debug: false | "metadata" }
-        readonly transport?: "http" | "websocket" | undefined
-        readonly reason?:
-          | (
-              | "not-requested"
-              | "allowed"
-              | "active"
-              | "allowance-missing"
-              | "protocol-unsupported"
-              | "native-interrupt-conflict"
-              | "model-unavailable"
-            )
-          | undefined
-      }
-    | undefined
-  readonly unresolvedFence: boolean
-  readonly diagnostics: {
-    readonly records: ReadonlyArray<{
-      readonly seq: number
-      readonly at: number
-      readonly execution: number
-      readonly exchange: number
-      readonly kind:
-        | "execution-started"
-        | "execution-finished"
-        | "channel-retired"
-        | "connect"
-        | "connect-failed"
-        | "reuse"
-        | "rotate"
-        | "send"
-        | "send-not-sent"
-        | "send-ambiguous"
-        | "fallback"
-        | "parent-created"
-        | "steer-sent"
-        | "steer-send-unknown"
-        | "steer-accepted"
-        | "progress"
-        | "terminal"
-        | "lease"
-        | "handoff"
-        | "successor-created"
-        | "adopt"
-        | "timer-armed"
-        | "timer-expired"
-        | "timer-cancelled"
-        | "closed"
-        | "poisoned"
-      readonly category?:
-        | (
-            | "affinity"
-            | "age"
-            | "completed"
-            | "interrupted"
-            | "steered"
-            | "incomplete"
-            | "provider-failure"
-            | "rejected"
-            | "ready"
-            | "required-input"
-            | "lease-lost"
-            | "successor-timeout"
-            | "unbound-successor"
-            | "unexpected-frame"
-            | "transport-or-decoder-failure"
-            | "receipt"
-            | "parent-idle"
-            | "drain"
-            | "stream-failures"
-            | "message-too-large"
-            | "connect-failure"
-            | "not-sent"
-            | "peer-close"
-            | "transport"
-          )
-        | undefined
-      readonly count?: number | undefined
-      readonly budgetMs?: number | undefined
-      readonly elapsedMs?: number | undefined
-      readonly closeCode?: number | undefined
-    }>
-    readonly dropped: number
-    readonly coalesced: number
-    readonly progress: number
-  }
-}
-export type ExperimentalSessionNativeTestGetOperation<E = never> = (
-  input: ExperimentalSessionNativeTestGetInput,
-) => Effect.Effect<ExperimentalSessionNativeTestGetOutput, E>
-
-export type ExperimentalSessionNativeTestPutInput = {
-  readonly sessionID: Session.ID
-  readonly nativeSteer: false | "response.steer"
-  readonly debug: false | "metadata"
-}
-export type ExperimentalSessionNativeTestPutOutput = {
-  readonly sessionID: Session.ID
-  readonly serverRun: string
-  readonly requested: { readonly nativeSteer: false | "response.steer"; readonly debug: false | "metadata" }
-  readonly effective: { readonly nativeSteer: false | "response.steer"; readonly debug: false | "metadata" }
-  readonly pending: boolean
-  readonly supported: boolean
-  readonly reason:
-    | "not-requested"
-    | "allowed"
-    | "active"
-    | "allowance-missing"
-    | "protocol-unsupported"
-    | "native-interrupt-conflict"
-    | "model-unavailable"
-  readonly execution?:
-    | {
-        readonly id: number
-        readonly active: boolean
-        readonly settings: { readonly nativeSteer: false | "response.steer"; readonly debug: false | "metadata" }
-        readonly transport?: "http" | "websocket" | undefined
-        readonly reason?:
-          | (
-              | "not-requested"
-              | "allowed"
-              | "active"
-              | "allowance-missing"
-              | "protocol-unsupported"
-              | "native-interrupt-conflict"
-              | "model-unavailable"
-            )
-          | undefined
-      }
-    | undefined
-  readonly unresolvedFence: boolean
-  readonly diagnostics: {
-    readonly records: ReadonlyArray<{
-      readonly seq: number
-      readonly at: number
-      readonly execution: number
-      readonly exchange: number
-      readonly kind:
-        | "execution-started"
-        | "execution-finished"
-        | "channel-retired"
-        | "connect"
-        | "connect-failed"
-        | "reuse"
-        | "rotate"
-        | "send"
-        | "send-not-sent"
-        | "send-ambiguous"
-        | "fallback"
-        | "parent-created"
-        | "steer-sent"
-        | "steer-send-unknown"
-        | "steer-accepted"
-        | "progress"
-        | "terminal"
-        | "lease"
-        | "handoff"
-        | "successor-created"
-        | "adopt"
-        | "timer-armed"
-        | "timer-expired"
-        | "timer-cancelled"
-        | "closed"
-        | "poisoned"
-      readonly category?:
-        | (
-            | "affinity"
-            | "age"
-            | "completed"
-            | "interrupted"
-            | "steered"
-            | "incomplete"
-            | "provider-failure"
-            | "rejected"
-            | "ready"
-            | "required-input"
-            | "lease-lost"
-            | "successor-timeout"
-            | "unbound-successor"
-            | "unexpected-frame"
-            | "transport-or-decoder-failure"
-            | "receipt"
-            | "parent-idle"
-            | "drain"
-            | "stream-failures"
-            | "message-too-large"
-            | "connect-failure"
-            | "not-sent"
-            | "peer-close"
-            | "transport"
-          )
-        | undefined
-      readonly count?: number | undefined
-      readonly budgetMs?: number | undefined
-      readonly elapsedMs?: number | undefined
-      readonly closeCode?: number | undefined
-    }>
-    readonly dropped: number
-    readonly coalesced: number
-    readonly progress: number
-  }
-}
-export type ExperimentalSessionNativeTestPutOperation<E = never> = (
-  input: ExperimentalSessionNativeTestPutInput,
-) => Effect.Effect<ExperimentalSessionNativeTestPutOutput, E>
-
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: Session.ID }
 export type ExperimentalSessionInstructionsEntryListOutput = ReadonlyArray<InstructionEntry.Info>
 export type ExperimentalSessionInstructionsEntryListOperation<E = never> = (
@@ -1167,114 +941,6 @@ export type ExperimentalSessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.requested"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly attemptID: Event.ID
-            readonly assistantMessageID: SessionMessage.ID
-            readonly steer?:
-              | {
-                  readonly version: 1
-                  readonly protocol: "response.steer"
-                  readonly inboxIDs: readonly [SessionMessage.ID, ...Array<SessionMessage.ID>]
-                  readonly parentResponseID: string
-                  readonly model: Model.Ref
-                }
-              | undefined
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.accepted"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly attemptID: Event.ID; readonly steerID: string }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.continuation-requested"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly attemptID: Event.ID
-            readonly callIDs: readonly [string, ...Array<string>]
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.committed"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly attemptID: Event.ID
-            readonly successorResponseID: string
-            readonly successorAssistantID: SessionMessage.ID
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.rejected"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: { readonly sessionID: Session.ID; readonly attemptID: Event.ID; readonly code: string }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.settled"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly attemptID: Event.ID
-            readonly outcome: "verified" | "completed" | "user-recovery"
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.native-control.unresolved"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly attemptID: Event.ID
-            readonly message: string
-            readonly wireBody?: string | undefined
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.execution.succeeded"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -1438,21 +1104,6 @@ export type ExperimentalSessionLogOutput =
           readonly id: Event.ID
           readonly created: number
           readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.step.observed"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly assistantMessageID: SessionMessage.ID
-            readonly native: { readonly [x: string]: Schema.Json }
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
           readonly type: "session.step.interrupted"
           readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
           readonly location?:
@@ -1462,9 +1113,6 @@ export type ExperimentalSessionLogOutput =
             readonly sessionID: Session.ID
             readonly assistantMessageID: SessionMessage.ID
             readonly reason: "steer"
-            readonly nativeReceipt?:
-              | { readonly responseID: string; readonly output: ReadonlyArray<unknown> }
-              | undefined
             readonly cost?: Money.USD | undefined
             readonly tokens?:
               | {
@@ -1500,38 +1148,6 @@ export type ExperimentalSessionLogOutput =
                   readonly output: number
                   readonly reasoning: number
                   readonly cache: { readonly read: number; readonly write: number }
-                }
-              | undefined
-            readonly snapshot?: Snapshot.ID | undefined
-            readonly files?: ReadonlyArray<RelativePath> | undefined
-          }
-        }
-      | {
-          readonly id: Event.ID
-          readonly created: number
-          readonly metadata?: { readonly [x: string]: unknown } | undefined
-          readonly type: "session.step.native-ended"
-          readonly durable: { readonly aggregateID: string; readonly seq: Event.Seq; readonly version: Event.Version }
-          readonly location?:
-            | { readonly directory: AbsolutePath; readonly workspaceID?: Workspace.ID | undefined }
-            | undefined
-          readonly data: {
-            readonly sessionID: Session.ID
-            readonly assistantMessageID: SessionMessage.ID
-            readonly protocol: "response.steer"
-            readonly boundary: "steered" | "completed"
-            readonly finish: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-            readonly rawFinish?: string | undefined
-            readonly native?: SessionMessage.Native | undefined
-            readonly usage?:
-              | {
-                  readonly cost: Money.USD
-                  readonly tokens: {
-                    readonly input: number
-                    readonly output: number
-                    readonly reasoning: number
-                    readonly cache: { readonly read: number; readonly write: number }
-                  }
                 }
               | undefined
             readonly snapshot?: Snapshot.ID | undefined
@@ -1950,10 +1566,6 @@ export interface ExperimentalSessionApi<E = never> {
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
-  readonly nativeTest: {
-    readonly get: ExperimentalSessionNativeTestGetOperation<E>
-    readonly put: ExperimentalSessionNativeTestPutOperation<E>
-  }
   readonly instructions: {
     readonly entry: {
       readonly list: ExperimentalSessionInstructionsEntryListOperation<E>
@@ -2637,13 +2249,6 @@ export type EventSubscribeInput = {
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
         | "session.execution.started"
-        | "session.native-control.requested"
-        | "session.native-control.accepted"
-        | "session.native-control.continuation-requested"
-        | "session.native-control.committed"
-        | "session.native-control.rejected"
-        | "session.native-control.settled"
-        | "session.native-control.unresolved"
         | "session.execution.succeeded"
         | "session.execution.failed"
         | "session.execution.interrupted"
@@ -2655,10 +2260,8 @@ export type EventSubscribeInput = {
         | "session.step.started"
         | "session.step.first-token"
         | "session.step.streamed"
-        | "session.step.observed"
         | "session.step.interrupted"
         | "session.step.ended"
-        | "session.step.native-ended"
         | "session.step.failed"
         | "session.text.started"
         | "session.text.delta"

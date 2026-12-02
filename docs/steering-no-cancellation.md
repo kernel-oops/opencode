@@ -8,10 +8,6 @@ remain in place, as do the inbox admission and owner-notification mutexes.
 
 User and synthetic steers normally remain durable pending input. They are promoted once
 at the ordinary step boundary, in the existing control and enqueue order.
-The exact-session GPT-6 WebSocket opt-in described in `packages/core/README.md`
-may instead deliver plain-text user corrections through native `response.steer`,
-after committing them to history. That protocol preserves the parent's work and
-does not enable client pre-emption, recovery fences or private deadlines.
 Queued input retains its idle-boundary behaviour. A correction admitted during
 request preparation or provider retry backoff does not rebuild the prepared
 request or cancel the physical attempt. Overflow compaction recovery remains

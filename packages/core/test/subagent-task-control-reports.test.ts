@@ -21,7 +21,6 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
-import { SessionNativeTest } from "@opencode/core/session/native-test"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Context, DateTime, Deferred, Effect, Exit, Layer, LayerMap, Schema, Scope } from "effect"
@@ -37,7 +36,6 @@ const it = testEffect(
       SessionInbox.node,
       SessionProjector.node,
       Job.node,
-      SessionNativeTest.node,
       SessionModelTransport.node,
     ]),
   ),

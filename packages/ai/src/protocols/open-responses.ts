@@ -451,8 +451,6 @@ export interface ProviderAdapter {
 const BASE_ADAPTER: ProviderAdapter = { id: ADAPTER, name: NAME }
 
 export interface ParserState {
-  readonly unfinishedHostedItems: Readonly<Record<string, { readonly id: string; readonly type: string }>>
-  readonly completedOutputItems: ReadonlyArray<StreamItem>
   readonly provider: LLMRequest["model"]["provider"]
   readonly completedCompactions: ReadonlySet<string>
   readonly id: string
@@ -1154,8 +1152,6 @@ const reasoningMetadata = (state: ParserState, item: OutputItem) =>
 const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResult => {
   const item = event.item
   if (!item) return [state, NO_EVENTS]
-  if (!["message", "reasoning", "function_call", "custom_tool_call", "compaction"].includes(item.type))
-    return [{ ...state, unfinishedHostedItems: { ...state.unfinishedHostedItems, [item.id]: { id: item.id, type: item.type } } }, NO_EVENTS]
   if (item.type === "message") {
     const phase = messagePhase(item.phase)
     // A new message closes earlier messages, including ones that never streamed.
@@ -1293,7 +1289,6 @@ const onFunctionCallArgumentsDelta = Effect.fnUntraced(function* (state: ParserS
 
 const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: NormalizedEvent["item"]) {
   if (!item) return [state, NO_EVENTS] satisfies StepResult
-  state = { ...state, completedOutputItems: [...state.completedOutputItems, item] }
 
   if (item.type === "compaction") {
     if (typeof item.encrypted_content !== "string")
@@ -1427,14 +1422,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
   return [state, NO_EVENTS] satisfies StepResult
 })
 
-const onResponseFinish = Effect.fnUntraced(function* (
-  state: ParserState,
-  event: Event,
-  boundary: "natural" | "interrupted" | "steered" = "natural",
-) {
-  const interrupted = boundary === "interrupted"
-  // Both native boundaries keep only done items as proof; neither manufactures partial acknowledgements.
-  const native = boundary !== "natural"
+const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event: Event) {
   // Final-only gateways may omit refusal events and output_item.done entirely.
   const finalRefusal = event.response?.output?.some(
     (item) =>
@@ -1472,11 +1460,7 @@ const onResponseFinish = Effect.fnUntraced(function* (
     }
     events.push(...pending.events)
   }
-  const normalized = native
-    ? "stop"
-    : current.hasRefusal
-      ? "content-filter"
-      : mapFinishReason(event, current.hasFunctionCall)
+  const normalized = current.hasRefusal ? "content-filter" : mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
     reason: {
       normalized,
@@ -1485,41 +1469,16 @@ const onResponseFinish = Effect.fnUntraced(function* (
     },
     // Copilot reports its billing on the terminal event, beside `response`.
     usage: mapUsage(event.response?.usage, current.providerMetadataKey, event, event.response),
-    discardPartial: native,
     providerMetadata:
       event.response?.id || event.response?.service_tier
         ? providerMetadata(current, {
             responseId: event.response.id,
             serviceTier: event.response.service_tier,
-            ...(native ? {
-              ...(interrupted ? { nativeInterrupted: true } : { nativeSteered: true }),
-              completedOutputItems: current.completedOutputItems,
-              unresolvedHostedItems: Object.values(current.unfinishedHostedItems).filter((item) => !current.completedOutputItems.some((done) => done.id === item.id && done.type === item.type)),
-            } : {}),
           })
         : undefined,
   })
   return [{ ...current, lifecycle }, events] satisfies StepResult
 })
-
-/** Retain proof only from done items, and identities only for unfinished hosted actions.
- * Never copy arbitrary hosted arguments, results, credentials or raw wire frames.
- */
-export const observation = (previous: ParserState, next: ParserState): Record<string, unknown> | undefined => {
-  if (previous.completedOutputItems === next.completedOutputItems && previous.unfinishedHostedItems === next.unfinishedHostedItems) return
-  const completedOutputItems = next.completedOutputItems.map((item) => {
-    if (item.type === "reasoning") return { type: item.type, id: item.id,
-      summary: Array.isArray(item.summary) ? item.summary.filter((part) => typeof part.text === "string").map((part) => ({ type: "summary_text", text: part.text })) : [],
-      encrypted_content: typeof item.encrypted_content === "string" ? item.encrypted_content : null }
-    if (item.type === "message") return { type: item.type, id: item.id, role: "assistant",
-      content: Array.isArray(item.content) ? item.content.filter((part) => part.type === "output_text" && typeof part.text === "string").map((part) => ({ type: "output_text", text: part.text })) : [] }
-    if (item.type === "function_call") return { type: item.type, id: item.id, call_id: item.call_id ?? item.id,
-      name: typeof item.name === "string" ? item.name : "", arguments: typeof item.arguments === "string" ? item.arguments : "" }
-    return { type: item.type, id: item.id }
-  })
-  return { nativeObserved: true, completedOutputItems,
-    unresolvedHostedItems: Object.values(next.unfinishedHostedItems).filter((item) => !next.completedOutputItems.some((done) => done.id === item.id && done.type === item.type)) }
-}
 
 /** Error code and message from wherever the frame put them; top-level fields win over nested ones. */
 export const errorDetail = (event: Event) => {
@@ -1638,8 +1597,6 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
  * implementations compose this baseline with their own tools and event variants.
  */
 export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADAPTER): ParserState => ({
-  unfinishedHostedItems: {},
-  completedOutputItems: [],
   provider: request.model.provider,
   completedCompactions: new Set<string>(),
   id: adapter.id,
@@ -1665,7 +1622,6 @@ export const protocol = Protocol.make({
     event: Protocol.jsonEvent(Event),
     initial,
     step: (state: ParserState, event: Event) => step(state, normalize(state, event)),
-    interrupted: (state: ParserState, event: Event) => onResponseFinish(state, event, "interrupted"),
     terminal,
   },
 })
@@ -1673,6 +1629,3 @@ export const protocol = Protocol.make({
 export const httpTransport = HttpTransport.sseJson.with<OpenResponsesBody>()
 
 export * as OpenResponses from "./open-responses.js"
-export const interrupted = (state: ParserState, event: Event) => onResponseFinish(state, event, "interrupted")
-/** The public `response.steer` parent terminal: raw `steered`, done-only proof, missing usage stays unknown. */
-export const steered = (state: ParserState, event: Event) => onResponseFinish(state, event, "steered")

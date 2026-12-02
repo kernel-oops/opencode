@@ -17,8 +17,6 @@ import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
 import { toSessionError } from "./to-session-error.js"
 import { SessionStateCheckpoint } from "./state-checkpoint.js"
-import { SessionNativeTest } from "./native-test.js"
-import { SessionModelTransport } from "./model-transport.js"
 import { SessionContextBudget } from "./context-budget.js"
 
 export interface Interface {
@@ -68,8 +66,6 @@ export const layer = Layer.effect(
     const inbox = yield* SessionInbox.Service
     const scope = yield* Effect.scope
     const db = (yield* Database.Service).db
-    const nativeTest = yield* SessionNativeTest.Service
-    const modelTransport = yield* SessionModelTransport.Service
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -152,12 +148,8 @@ export const layer = Layer.effect(
           const next = yield* SessionInbox.nextPromotable(db, sessionID, "control")
           return next?.type === "compaction" || next?.type === "move"
         }),
-      // The native test lane snapshot is taken before any model work and kept for the whole busy period.
-      // A changed policy generation retires the previous channel here, whatever transport the new execution uses.
       started: (sessionID) =>
-        nativeTest.start(sessionID).pipe(
-          Effect.andThen(Effect.suspend(() => modelTransport.retire(sessionID, nativeTest.generation(sessionID)))),
-          Effect.andThen(reportLifecycle(
+        reportLifecycle(
           sessionID,
           Effect.gen(function* () {
             // Bind before the started publication yields to SQLite so a cancel arriving during
@@ -170,12 +162,11 @@ export const layer = Layer.effect(
               boundGeneration: bound?.running ? bound.generation : undefined,
             })
           }),
-        )),
         ),
       drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
-        nativeTest.finish(sessionID).pipe(Effect.andThen(reportLifecycle(
+        reportLifecycle(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
@@ -195,7 +186,7 @@ export const layer = Layer.effect(
               Effect.ignoreCause({ log: "Error", message: "Subagent report delivery failed" }),
             )
           }),
-        ))),
+        ),
     })
     holder.coordinator = coordinator
 
@@ -245,16 +236,7 @@ function publishTerminal(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [
-    SessionStore.node,
-    Instance.node,
-    Bus.node,
-    Database.node,
-    Job.node,
-    SessionInbox.node,
-    SessionNativeTest.node,
-    SessionModelTransport.node,
-  ],
+  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node, SessionInbox.node],
 })
 
 /** Low-level compatibility layer for callers that only need durable Session recording. */

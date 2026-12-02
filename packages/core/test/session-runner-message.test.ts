@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Message, Media, type ContentPart } from "@opencode/ai/effect"
+import { Message, Media } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -20,33 +20,6 @@ const model = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.
 const build = Agent.defaultID
 
 describe("toLLMMessages", () => {
-  for (const done of [false, true, "missing-proof"] as const) test(`length terminal preserves readable output and only DONE opaque reasoning (${done})`, () => {
-    const assistant = SessionMessage.Assistant.make({
-      id: id(`length-proof-${done}`), type: "assistant", agent: build, model, finish: "length",
-      native: { nativeObserved: true, completedOutputItems: done ? [{ type: "reasoning", id: "rs_length", ...(done === true ? { encrypted_content: "ack-only" } : {}), summary: [] }] : [] },
-      content: [
-        { type: "text", text: "Truncated answer" },
-        { type: "reasoning", text: "Readable partial", native: { itemId: "rs_length", reasoningEncryptedContent: "unacknowledged-latest" }, time: { created, completed: created } },
-      ],
-      time: { created, completed: created },
-    })
-    const messages = toLLMMessages([assistant], model)
-    expect(JSON.stringify(messages)).toContain("Truncated answer")
-    expect(JSON.stringify(messages)).not.toContain("unacknowledged-latest")
-    if (done === true) expect(JSON.stringify(messages)).toContain("ack-only")
-    else {
-      expect(JSON.stringify(messages)).not.toContain("ack-only")
-      if (done === false) expect(messages[0].content).toContainEqual({ type: "reasoning", text: "Readable partial" })
-    }
-    for (const target of [model, { ...model, id: Model.ID.make("foreign") }, { ...model, providerID: Provider.ID.make("other-provider") }])
-      expect(JSON.stringify(toLLMMessages([assistant], target).flatMap((message): ReadonlyArray<ContentPart> => message.content).filter((part) => part.type === "text"))).not.toContain("Readable partial")
-    const foreign = toLLMMessages([assistant], { ...model, id: Model.ID.make("foreign") })
-    expect(JSON.stringify(foreign)).not.toContain("ack-only")
-    expect(JSON.stringify(foreign)).not.toContain("unacknowledged-latest")
-    const otherProvider = toLLMMessages([assistant], { ...model, providerID: Provider.ID.make("other-provider") })
-    expect(JSON.stringify(otherProvider)).not.toContain("ack-only")
-    expect(JSON.stringify(otherProvider)).not.toContain("unacknowledged-latest")
-  })
   test("steering replays readable partial output without opaque reasoning, retaining settled tool proof", () => {
     const assistant = SessionMessage.Assistant.make({
       id: id("steered"), type: "assistant", agent: build, model, interruption: "steer",

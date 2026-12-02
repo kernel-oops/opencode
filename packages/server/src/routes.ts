@@ -38,7 +38,6 @@ import { SessionSearchBuild } from "@opencode/core/session/search-build"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionTaskControl } from "@opencode/core/session/task-control"
-import { SessionNativeTest } from "@opencode/core/session/native-test"
 import { Automation } from "@opencode/core/automation"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
@@ -98,7 +97,6 @@ const applicationServiceNodes = [
   LocationActivity.node,
   SessionRestart.node,
   SessionTaskControl.node,
-  SessionNativeTest.node,
   Automation.node,
   // Read by the blob route.
   BlobStore.node,

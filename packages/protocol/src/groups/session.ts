@@ -3,7 +3,6 @@ import { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionTask } from "@opencode/schema/session-task"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
-import { SessionNativeTest } from "@opencode/schema/session-native-test"
 import { SessionContextBudget } from "@opencode/schema/session-context-budget"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
@@ -14,7 +13,7 @@ import { DateTimeUtcFromMillis, NonNegativeInt, PositiveInt } from "@opencode/sc
 import { Event } from "@opencode/schema/event"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Context, Schema, SchemaGetter, Struct } from "effect"
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   ConflictError,
   LocationNotFoundError,
@@ -593,46 +592,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           description: "Change a pending inbox item's delivery mode. Steering wakes session execution.",
         }),
       ),
-    )
-    .add(
-      HttpApiEndpoint.get("session.nativeTest.get", "/api/experimental/session/:sessionID/native-test", {
-        params: { sessionID: Session.ID },
-        success: Schema.Struct({ data: SessionNativeTest.Status }),
-        error: [SessionNotFoundError, ServiceUnavailableError],
-      })
-        .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({
-            identifier: "experimental.session.nativeTest.get",
-            summary: "Get native steering test lane",
-            description:
-              "Read the process-local native steering test settings, latest execution snapshot and bounded metadata-only diagnostics for one session.",
-          }),
-        ),
-    )
-    .add(
-      HttpApiEndpoint.put("session.nativeTest.put", "/api/experimental/session/:sessionID/native-test", {
-        params: { sessionID: Session.ID },
-        payload: SessionNativeTest.Settings,
-        success: Schema.Struct({ data: SessionNativeTest.Status }),
-        error: [
-          SessionNotFoundError,
-          ServiceUnavailableError,
-          SessionNativeTest.LaneOccupiedError,
-          SessionNativeTest.UnsupportedError,
-        ],
-      })
-        // A closed contract: unknown body keys are rejected, never silently stripped.
-        .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-        .middleware(sessionLocationMiddleware)
-        .annotateMerge(
-          OpenApi.annotations({
-            identifier: "experimental.session.nativeTest.put",
-            summary: "Set native steering test lane",
-            description:
-              "Request native steering and metadata diagnostics for this exact session's next execution only. Process-local: never inherited, persisted or kept across restart. An active execution keeps its settings; the change is reported as pending and nothing is interrupted.",
-          }),
-        ),
     )
     .add(
       HttpApiEndpoint.get(

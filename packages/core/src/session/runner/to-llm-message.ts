@@ -146,49 +146,25 @@ const ranTool = (item: SessionMessage.AssistantContent) =>
 const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
-  // A public steered parent ends at the provider's done prefix exactly like a native interrupt.
-  const nativeInterrupted = message.native?.nativeInterrupted === true || message.native?.nativeSteered === true
-  const nativeAmbiguous = message.native?.nativeAmbiguous === true
-  const nativeObserved = message.native?.nativeObserved === true
-  const nativeRestricted = nativeInterrupted || nativeAmbiguous || (nativeObserved && (message.error !== undefined || message.finish === undefined))
-  // A length terminal can close display reasoning without acknowledging its
-  // opaque provider item. Keep readable partial output, but require DONE proof.
-  const reasoningRestricted = nativeRestricted || (nativeObserved && message.finish === "length")
-  const completed = Array.isArray(message.native?.completedOutputItems)
-    ? message.native.completedOutputItems.filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
-    : []
-  const acknowledged = (state: Record<string, unknown> | undefined) => completed.find((item) => item.id === state?.itemId)
-  const acknowledgedText = (item: Record<string, unknown> | undefined, field: "content" | "summary") =>
-    Array.isArray(item?.[field]) ? item[field].flatMap((part: unknown) => {
-      if (typeof part !== "object" || part === null) return []
-      if ("text" in part && typeof part.text === "string") return [part.text]
-      if ("refusal" in part && typeof part.refusal === "string") return [part.refusal]
-      return []
-    }).join("\n") : ""
-  // Fork-marked turns (native receipts, steer interruption) keep the fork's replay rules; every other turn
-  // follows upstream #60674, which replays same-model provider state even for failed or aborted turns.
-  const forkMarked = nativeInterrupted || nativeAmbiguous || nativeObserved || message.interruption !== undefined
-  // A later owned-tool failure does not revoke the provider's acknowledged items.
-  // Native receipts still restrict replay below to the authoritative done prefix.
-  const reuseProviderMetadata = forkMarked
-    ? sameModel && (message.error === undefined || nativeInterrupted || nativeObserved) && (message.interruption === undefined || nativeInterrupted || nativeObserved)
-    : sameModel
-  const reasoningInterrupted = (nativeObserved && message.finish === "length") || message.content.some(
+  // Steer-interrupted turns (history from the fork's former automatic steering) keep the fork's replay rules; every
+  // other turn follows upstream #60674, which replays same-model provider state even for failed or aborted turns.
+  const forkMarked = message.interruption !== undefined
+  const reuseProviderMetadata = sameModel && !forkMarked
+  const reasoningInterrupted = message.content.some(
     (item) => item.type === "reasoning" && item.time !== undefined && item.time.completed === undefined,
   )
   // Upstream #60674: a failed stream is retried from what had already happened: the local calls that ran and
   // everything before them, so the retried request does not end on an assistant reply. A stream cut by Esc, a
   // crash or a failure may end mid-block, so its last block's provider state is not replayed, and calls it cut off
-  // before they ran are dropped; input errors stay so the model can reissue the call. Native receipts keep their
-  // own authoritative done-prefix rules below.
+  // before they ran are dropped; input errors stay so the model can reissue the call.
   const kept =
-    nativeRestricted || message.error === undefined || message.error.type === "aborted"
+    message.error === undefined || message.error.type === "aborted"
       ? message.content
       : message.content.slice(
           0,
           message.content.findLastIndex((item) => item.type === "tool" && item.executed !== true && ranTool(item)) + 1,
         )
-  const cut = !nativeRestricted && (message.error !== undefined || message.finish === undefined)
+  const cut = message.error !== undefined || message.finish === undefined
   const tail = cut ? message.content.at(-1) : undefined
   const items = cut
     ? kept.filter(
@@ -199,12 +175,11 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
       )
     : kept
   const content = items.flatMap((item, index): Array<AssistantMessage["content"][number]> => {
-    if (nativeRestricted && item.type !== "tool" && !acknowledged(item.native)) return []
     if (item.type === "text")
       return [
         {
           type: "text",
-          text: nativeRestricted ? acknowledgedText(acknowledged(item.native), "content") : item.text,
+          text: item.text,
           // Text can carry provider-bound state (e.g. Gemini thought signatures),
           // which is only replayable against the model that produced it.
           providerMetadata:
@@ -227,24 +202,9 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
           : item.text.length > 0
             ? [{ type: "reasoning", text: item.text }]
             : []
-      if (!reasoningRestricted && (message.error !== undefined || reasoningInterrupted)) return []
-      // A durable native done receipt can precede the display's Reasoning.Ended event.
-      // Ordinary unfinished reasoning still loses its provider-bound state.
-      return reuseProviderMetadata && (!reasoningInterrupted || (reasoningRestricted && acknowledged(item.native)))
-        ? [
-            {
-              type: "reasoning",
-              text: nativeRestricted ? acknowledgedText(acknowledged(item.native), "summary") : item.text,
-              providerMetadata: providerMetadata(providerMetadataKey, reasoningRestricted ? {
-                ...item.native,
-                reasoningEncryptedContent: acknowledged(item.native)?.encrypted_content ?? null,
-              } : item.native),
-            },
-          ]
-        // Never relabel reasoning as assistant text; the destination adapter decides unsigned replay.
-        : (nativeRestricted ? acknowledgedText(acknowledged(item.native), "summary").length > 0 : item.text.length > 0)
-          ? [{ type: "reasoning", text: nativeRestricted ? acknowledgedText(acknowledged(item.native), "summary") : item.text }]
-          : []
+      if (message.error !== undefined || reasoningInterrupted) return []
+      // Never relabel reasoning as assistant text; the destination adapter decides unsigned replay.
+      return item.text.length > 0 ? [{ type: "reasoning", text: item.text }] : []
     }
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
@@ -253,10 +213,10 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
       reuseProviderMetadata ||
       (sameModel && (item.executed === true || message.interruption !== undefined) && item.state.status === "completed") ||
       (sameModel && (item.executed === true || (message.interruption !== undefined && item.time.ran !== undefined)) && item.state.status === "error" && item.state.error.type !== "tool.superseded" && item.state.error.type !== "tool.outcome-unknown")
-    if ((message.interruption || nativeAmbiguous) && item.executed === true && item.state.status === "error" && item.state.error.type === "tool.outcome-unknown")
+    if (message.interruption && item.executed === true && item.state.status === "error" && item.state.error.type === "tool.outcome-unknown")
       return [Message.text(`The provider-hosted tool ${item.name} (${item.id}) did not report its result before generation was superseded. Its external outcome is unknown; do not assume it did not run or automatically repeat it.`)]
     // Incomplete arguments are display history, not a generated executable call.
-    if ((message.interruption || nativeRestricted) && item.time.ran === undefined && !((nativeInterrupted || nativeObserved) && acknowledged(item.native))) return []
+    if (message.interruption && item.time.ran === undefined) return []
     const call = toolCall(
       item,
       reuseToolProviderMetadata ? providerMetadata(providerMetadataKey, item.native) : undefined,
@@ -268,23 +228,6 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
     const result = toolResult(item, sameProvider ? providerMetadata(providerMetadataKey, item.native) : undefined)
     return result ? [call, result] : [call]
   })
-  // A crash can occur after the acknowledgement transaction but before display-part publication.
-  // Recover only complete text/reasoning proof; never reconstruct an executable hosted/local call.
-  if (nativeRestricted) for (const item of completed) {
-    if (message.content.some((part) => part.type !== "tool" && part.native?.itemId === item.id)) continue
-    if (item.type === "message") content.push(Message.text(acknowledgedText(item, "content")))
-    if (item.type === "reasoning") {
-      const text = acknowledgedText(item, "summary")
-      if (sameModel) content.push({ type: "reasoning", text, providerMetadata: providerMetadata(providerMetadataKey, {
-        itemId: item.id, reasoningEncryptedContent: typeof item.encrypted_content === "string" ? item.encrypted_content : null,
-      }) })
-      else if (text) content.push({ type: "reasoning", text })
-    }
-  }
-  if (nativeRestricted && Array.isArray(message.native?.unresolvedHostedItems))
-    for (const item of message.native.unresolvedHostedItems)
-      if (typeof item === "object" && item !== null && "id" in item && "type" in item)
-        content.push(Message.text(`The provider started hosted action ${String(item.type).slice(0, 128).replace(/[^\w.:-]/g, "_")} (${String(item.id).slice(0, 128).replace(/[^\w.:-]/g, "_")}) but did not acknowledge its completion. Its external outcome is unknown; do not assume it did not run or automatically repeat it.`))
   const meaningful = content.filter((part) => {
     if (part.type === "text") return cut ? part.text.trim() !== "" : part.text !== ""
     if (part.type !== "reasoning") return true
@@ -292,7 +235,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
   })
   const results = items
     .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .filter((item) => (!message.interruption && !nativeRestricted) || item.time.ran !== undefined || ((nativeInterrupted || nativeObserved) && acknowledged(item.native)))
+    .filter((item) => !message.interruption || item.time.ran !== undefined)
     .map((item) =>
       toolResult(item, reuseProviderMetadata ? providerMetadata(providerMetadataKey, item.native) : undefined),
     )

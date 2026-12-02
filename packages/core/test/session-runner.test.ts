@@ -57,7 +57,6 @@ import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { Money } from "@opencode/schema/money"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
-import { SessionNativeTest } from "@opencode/core/session/native-test"
 import { Instance } from "@opencode/core/instance/service"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -335,16 +334,12 @@ const makeLayer = (actualPermissions = false) =>
       const modelTransport = Layer.succeed(
         SessionModelTransport.Service,
         SessionModelTransport.Service.of({
-          steer: (sessionID, text, admit) =>
-            state.nativeTransport?.steer(sessionID, text, admit) ?? Effect.succeed(false),
-          hasPendingInput: (sessionID) => state.nativeTransport?.hasPendingInput(sessionID) ?? false,
           bind: (sessionID, interceptor, timeout) =>
             state.nativeTransport?.bind(sessionID, interceptor, timeout) ?? {
               execute: () => Effect.die("Unexpected WebSocket execution"),
             },
           close: (sessionID) =>
             state.nativeTransport?.close(sessionID) ?? Effect.sync(() => state.closedTransports.push(sessionID)),
-          retire: (sessionID, generation) => state.nativeTransport?.retire(sessionID, generation) ?? Effect.void,
           closeAll: Effect.void,
         }),
       )
@@ -1012,194 +1007,6 @@ for (const encrypted of [false, true])
       }
     }).pipe(Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(http))))
   })
-
-scenario("native steer then 1006 before output retries after the durable correction", function* (s) {
-  let steers = 0
-  s.transport = "websocket"
-  s.nativeTransport = SessionModelTransport.Service.of({
-    steer: (_id, _text, admit) => admit.pipe(
-      Effect.tap(() => Effect.sync(() => { steers++ })),
-      Effect.as(true),
-    ),
-    hasPendingInput: () => false,
-    bind: () => ({ execute: () => Effect.die("The fake LLM does not open sockets") }),
-    close: () => Effect.void,
-    retire: () => Effect.void,
-    closeAll: Effect.void,
-  })
-  yield* s.admit("Original")
-  yield* s.llm.push(
-    Stream.fromEffect(s.admit("Correction").pipe(Effect.orDie)).pipe(
-      Stream.flatMap(() => TestLLM.failAfter(websocketDisconnected(), LLMEvent.stepStart({ index: 0 }))),
-    ),
-    TestLLM.text("Answer", "steer-retry-answer"),
-  )
-  const scheduled = yield* subscribeRetries(s)
-  const running = yield* s.resume.pipe(Effect.forkChild)
-  yield* Queue.take(scheduled)
-  yield* TestClock.adjust("2400 millis")
-  yield* Fiber.join(running)
-  const context = (yield* s.context).filter((message) => message.type !== "synthetic")
-  expect(context).toMatchObject([
-    Expected.user("Original"),
-    Expected.assistant({ finish: "error" }, []),
-    Expected.user("Correction"),
-    Expected.assistant({ finish: "stop" }, [Expected.text("Answer")]),
-  ])
-  expect(context[1]?.id).not.toBe(context[3]?.id)
-  expect(steers).toBe(1)
-  expect(s.requests).toHaveLength(2)
-  expect(userTexts(s.requests[1])).toContain("Correction")
-  yield* replaySessionProjection(sessionID)
-  expect((yield* s.context).filter((message) => message.type !== "synthetic")).toMatchObject(context)
-})
-
-for (const recovery of ["rotate-and-retry-full", "retry-full"] as const)
-  scenario(`native steer then ${recovery} before output retries after the durable correction`, function* (s) {
-    let steers = 0
-    s.transport = "websocket"
-    s.nativeTransport = SessionModelTransport.Service.of({
-      steer: (_id, _text, admit) =>
-        admit.pipe(
-          Effect.tap(() => Effect.sync(() => {
-            steers++
-          })),
-          Effect.as(true),
-        ),
-      hasPendingInput: () => false,
-      bind: () => ({ execute: () => Effect.die("The fake LLM does not open sockets") }),
-      close: () => Effect.void,
-      retire: () => Effect.void,
-      closeAll: Effect.void,
-    })
-    yield* s.admit("Original")
-    yield* s.llm.push(
-      Stream.fromEffect(s.admit("Correction").pipe(Effect.orDie)).pipe(
-        Stream.flatMap(() =>
-          TestLLM.failAfter(
-            new AIError({
-              reason: new TransportError({
-                message: "Steering parent ended without a steering continuation",
-                transport: "websocket",
-                operation: "read",
-                phase: "receive",
-                delivery: "accepted",
-                recovery,
-              }),
-            }),
-            LLMEvent.stepStart({ index: 0 }),
-          ),
-        ),
-      ),
-      TestLLM.text("Answer", "steer-full-retry-answer"),
-    )
-    const scheduled = yield* subscribeRetries(s)
-    const running = yield* s.resume.pipe(Effect.forkChild)
-    yield* Queue.take(scheduled).pipe(Effect.raceFirst(Fiber.join(running)))
-    yield* TestClock.adjust("2400 millis")
-    yield* Fiber.join(running)
-    const context = (yield* s.context).filter((message) => message.type !== "synthetic")
-    expect(context).toMatchObject([
-      Expected.user("Original"),
-      Expected.assistant({ finish: "error" }, []),
-      Expected.user("Correction"),
-      Expected.assistant({ finish: "stop" }, [Expected.text("Answer")]),
-    ])
-    expect(context[1]?.id).not.toBe(context[3]?.id)
-    expect(steers).toBe(1)
-    expect(s.requests).toHaveLength(2)
-    expect(userTexts(s.requests[1])).toContain("Correction")
-    yield* replaySessionProjection(sessionID)
-    expect((yield* s.context).filter((message) => message.type !== "synthetic")).toMatchObject(context)
-  })
-
-scenario(
-  "budgeted native WebSocket rejects steering before submission and an opaque late frame without HTTP fallback",
-  function* (s) {
-    const messages = yield* Queue.unbounded<string | Uint8Array, AIError>()
-    const sent = yield* Deferred.make<void>()
-    const frames: Array<Record<string, unknown>> = []
-    let fallbacks = 0
-    let checks = 0
-    const emit = (event: unknown) => Queue.offer(messages, JSON.stringify(event)).pipe(Effect.asVoid)
-    const hooks = yield* PluginHooks.Service
-    yield* hooks.register("session", "experimental.ws.send", (event) =>
-      Effect.sync(() => {
-        const frame = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))(
-          event.frame,
-        )
-        checks++
-        if (checks > 1) event.frame = JSON.stringify({ ...frame, previous_response_id: "unrepresented" })
-      }),
-    )
-    const connector: WebSocketConnector = {
-      open: () =>
-        Effect.succeed({
-          messages: Stream.fromQueue(messages),
-          close: Effect.void,
-          sendText: (frame) =>
-            Effect.gen(function* () {
-              frames.push(
-                Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(frame),
-              )
-              yield* emit({ type: "response.created", response: { id: "resp_budget_parent" } })
-              yield* Deferred.succeed(sent, undefined)
-            }),
-        }),
-    }
-    modelLimits.set("gpt-6.1-sol", { context: 1_000_000, output: 32_000 })
-    s.currentModel = LanguageModel.make({
-      id: "gpt-6.1-sol",
-      provider: "openai",
-      route: OpenAIResponses.route.with({
-        endpoint: { baseURL: "https://fixture.invalid/v1" },
-        transport: OpenAIResponses.nativeSteerTransport,
-      }),
-    })
-    s.transport = "websocket"
-    yield* s.session.setContextBudget({ sessionID, contextBudget: { target: 400_000, maximum: 480_000 } })
-    yield* Effect.gen(function* () {
-      s.nativeTransport = yield* SessionModelTransport.Service
-      s.nativeClient = yield* LLMClient.Service
-      const running = yield* s.runPrompt("Original").pipe(Effect.exit, Effect.forkChild)
-      yield* Deferred.await(sent)
-      const correction = yield* s.admit("Correction remains durable")
-      yield* Effect.yieldNow
-      const item = {
-        type: "message",
-        id: "msg_budget_parent",
-        role: "assistant",
-        content: [{ type: "output_text", text: "Parent completed" }],
-      }
-      yield* emit({ type: "response.output_item.done", item })
-      yield* emit({ type: "response.completed", response: { id: "resp_budget_parent", output: [item] } })
-      expect(Exit.isFailure(yield* Fiber.join(running))).toBe(true)
-      expect(frames.map((frame) => frame.type)).toEqual(["response.create"])
-      expect(fallbacks).toBe(0)
-      expect((yield* s.messages).filter((message) => message.id === correction.id)).toHaveLength(1)
-      expect((yield* s.session.get(sessionID)).contextBudgetState?.blocked).toBeDefined()
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          SessionModelTransport.makeLayer(connector),
-          LLMClient.layer.pipe(
-            Layer.provide(
-              Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({
-                  execute: () => {
-                    fallbacks++
-                    return Effect.die("unexpected HTTP fallback")
-                  },
-                }),
-              ),
-            ),
-          ),
-        ),
-      ),
-    )
-  },
-)
 
 for (const late of [false, true])
   scenario(`late WS target recovery keeps durable admission state (late enable=${late})`, function* (s) {
@@ -7219,53 +7026,6 @@ describe("SessionRunnerLLM", () => {
     expect(s.executions).toEqual(["before", "after"])
   })
 
-  scenario("native admission resets the outer step allowance exactly once", function* (s) {
-    const agents = yield* Agent.Service
-    yield* agents.transform((editor) =>
-      editor.update(Agent.defaultID, (agent) => {
-        agent.steps = 2
-      }),
-    )
-    const admitted = yield* Deferred.make<void>()
-    let resets = 0
-    s.transport = "websocket"
-    s.nativeTransport = SessionModelTransport.Service.of({
-      steer: (_id, _text, admit) =>
-        resets > 0
-          ? Effect.succeed(false)
-          : admit.pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  resets++
-                }),
-              ),
-              Effect.andThen(Deferred.succeed(admitted, undefined)),
-              Effect.as(true),
-            ),
-      hasPendingInput: () => false,
-      bind: () => ({ execute: () => Effect.die("The fake LLM does not open sockets") }),
-      close: () => Effect.void,
-      retire: () => Effect.void,
-      closeAll: Effect.void,
-    })
-    yield* s.admit("Start work")
-    yield* s.llm.push(
-      TestLLM.toolCalls(LLMEvent.toolCall({ id: "call-native-parent", name: "echo", input: { text: "parent" } })),
-      TestLLM.toolCalls(LLMEvent.toolCall({ id: "call-native-after", name: "echo", input: { text: "after" } })),
-      TestLLM.stop(),
-    )
-    const run = yield* s.resumePaused
-    const correction = yield* s.session.prompt({ sessionID, text: "Native correction", resume: false })
-    yield* Deferred.await(admitted)
-    expect((yield* s.inbox).some((item) => item.id === correction.id)).toBe(false)
-    yield* run.finish
-    expect(resets).toBe(1)
-    expect(s.requests).toHaveLength(3)
-    expect(s.requests[1]?.toolChoice).toBeUndefined()
-    expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
-    expect(s.executions).toEqual(["parent", "after"])
-  })
-
   scenario("projects provider errors as terminal assistant step failures", function* (s) {
     yield* s.llm.push(
       TestLLM.failAfter(providerRejected({ message: "Provider unavailable" }), LLMEvent.stepStart({ index: 0 })),
@@ -9309,14 +9069,11 @@ const production = Effect.fnUntraced(function* (s: Scenario) {
   const actual = yield* Layer.build(
     SessionExecution.layer.pipe(
       Layer.provide(Layer.succeed(Instance.Service, Instance.Service.of({ provide }))),
-      Layer.provide(SessionNativeTest.layer),
       Layer.provide(
         Layer.mock(SessionModelTransport.Service, {
           bind: () => {
             throw new Error("Production execution never binds a channel in this harness")
           },
-          retire: () => Effect.void,
-          hasPendingInput: () => false,
         }),
       ),
     ),

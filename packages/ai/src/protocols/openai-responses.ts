@@ -398,20 +398,12 @@ export const protocol = Protocol.make({
     schema: OpenAIResponsesBody,
     from: fromRequest,
   },
-  stream: {
-    ...ResponsesHostedTools.stream(adapter, HOSTED_TOOLS, (state, event) => {
-      if (event.type !== "response.reasoning_text.delta") return undefined
-      return event.item_id !== undefined
-        ? Effect.succeed(OpenResponses.onReasoningDelta(state, event, event.item_id))
-        : ProviderShared.eventError(ADAPTER, `${event.type} is missing item_id`)
-    }),
-    interrupted: OpenResponses.interrupted,
-    steered: {
-      is: (event) => event.type === "response.incomplete" && event.response?.incomplete_details?.reason === "steered",
-      finish: OpenResponses.steered,
-    },
-    observation: OpenResponses.observation,
-  },
+  stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS, (state, event) => {
+    if (event.type !== "response.reasoning_text.delta") return undefined
+    return event.item_id !== undefined
+      ? Effect.succeed(OpenResponses.onReasoningDelta(state, event, event.item_id))
+      : ProviderShared.eventError(ADAPTER, `${event.type} is missing item_id`)
+  }),
   supportsEffortUpdates,
   toolUpdates,
   namespaces: true,
@@ -422,15 +414,12 @@ const auth = Auth.none
 
 export const httpTransport = HttpTransport.sseJson.with<OpenAIResponsesBody>()
 export const channelTransport = OpenResponsesChannel.transport<OpenAIResponsesBody>
-const channelOptions = {
+export const transport = channelTransport({
   id: ADAPTER,
   name: NAME,
   rotateAfterMs: WEBSOCKET_ROTATE_AFTER_MS,
-  headers: (headers: Headers.Headers) => Headers.set(headers, "openai-beta", headers["openai-beta"] ?? WEBSOCKET_PROTOCOL_HEADER),
-}
-export const transport = channelTransport(channelOptions)
-/** Explicit per-session selection; the ordinary route remains incapable. */
-export const nativeSteerTransport = channelTransport({ ...channelOptions, nativeSteer: true })
+  headers: (headers) => Headers.set(headers, "openai-beta", headers["openai-beta"] ?? WEBSOCKET_PROTOCOL_HEADER),
+})
 
 export const route = Route.make({
   compact: {

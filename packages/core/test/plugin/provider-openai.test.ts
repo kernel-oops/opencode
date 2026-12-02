@@ -399,11 +399,8 @@ describe("OpenAIPlugin", () => {
       yield* addGithubCopilotPlugin()
       const executor = { execute: () => Effect.die("unused WebSocket execution") }
       const transport = SessionModelTransport.Service.of({
-        steer: () => Effect.succeed(false),
-        hasPendingInput: () => false,
         bind: () => executor,
         close: () => Effect.void,
-        retire: () => Effect.void,
         closeAll: Effect.void,
       })
       const sessionID = Session.ID.make("ses_websocket_hooks")

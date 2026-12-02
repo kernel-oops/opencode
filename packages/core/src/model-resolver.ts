@@ -14,7 +14,6 @@ import {
   VideoModelSchema,
 } from "@opencode/ai/effect"
 import { Auth, mergeTransport } from "@opencode/ai/route"
-import { OpenAIResponses } from "@opencode/ai/protocols"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -24,7 +23,6 @@ import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { Provider } from "./provider.js"
 import { isDeepStrictEqual } from "node:util"
-import type { SessionNativeTest } from "@opencode/schema/session-native-test"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
   "SessionRunnerModel.VariantUnavailableError",
@@ -140,13 +138,6 @@ export interface Resolved {
   readonly transport?: Provider.Transport
   /** Milliseconds without streamed data before a WebSocket exchange fails; `false` disables the limit. */
   readonly chunkTimeout?: number | false
-  /** Outcome of an exact-session native test request; present only when one was requested. */
-  readonly nativeTest?: SessionNativeTest.Reason
-}
-
-/** Internal per-execution policy for one session's primary requests; never a provider or model setting. */
-export interface Options {
-  readonly nativeSteer?: "response.steer"
 }
 
 export type MediaError =
@@ -158,22 +149,16 @@ export type MediaError =
   | Integration.AuthorizationError
 
 export interface Interface {
+  readonly resolve: (requested?: Ref) => Effect.Effect<Resolved | undefined, Error>
   /** The model used when nothing is selected: the configured default, or the first available text model. */
   readonly fallback: () => Effect.Effect<Info | undefined>
+  readonly resolveModel: (model: Info, variant?: VariantID) => Effect.Effect<Resolved, Error>
   /** An enabled image model by ref, or undefined when no image model has that ref. */
   readonly resolveImage: (ref: Ref) => Effect.Effect<ImageModel | undefined, MediaError>
   /** An enabled video model by ref, or undefined when no video model has that ref. */
   readonly resolveVideo: (ref: Ref) => Effect.Effect<VideoModel | undefined, MediaError>
   /** An enabled decision model by ref, or undefined when no decision model has that ref. */
   readonly resolveDecision: (ref: Ref) => Effect.Effect<DecisionModel | undefined, MediaError>
-  readonly resolve: (requested?: Ref, options?: Options) => Effect.Effect<Resolved | undefined, Error>
-  readonly resolveModel: (model: Info, variant?: VariantID, options?: Options) => Effect.Effect<Resolved, Error>
-  /**
-   * Offline preflight for a native test request: the same explicit/default selection as execution, the
-   * provider allowance and the constructed route's protocol, without credentials, provider calls or
-   * package installation. Execution revalidates all of it.
-   */
-  readonly nativeSteerSupport: (requested?: Ref) => Effect.Effect<Exclude<SessionNativeTest.Reason, "not-requested" | "active">>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ModelResolver") {}
@@ -554,7 +539,7 @@ export const layer = Layer.effect(
       }
       return { provider, credential, runtimeInfo }
     })
-    const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID, options?: Options) {
+    const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       const { provider, credential, runtimeInfo } = yield* prepare(selected, variant)
       const model = yield* fromCatalogModel(runtimeInfo, credential, dependencies)
       const runtime =
@@ -564,19 +549,8 @@ export const layer = Layer.effect(
         usesAPIKeyAuth(runtimeInfo.package)
           ? LanguageModel.update(model, { route: model.route.with({ auth: Auth.none }) })
           : model
-      // Read the provider-owned contracts, never merged model/credential metadata or request headers.
-      // Neither asserts that any public backend currently supports the contract.
-      // The provider's `nativeSteer` literal is only the operator allowance. It never activates native
-      // steering by itself: only an exact session's execution policy can, and then only on OpenAI Responses.
-      const allowance = provider?.settings?.nativeSteer === "response.steer"
-      const responses = runtime.route.protocol === OpenAIResponses.protocol.id
-      const requested = options?.nativeSteer === "response.steer"
-      const nativeSteer = requested && allowance && responses && /^gpt-6(?:[.-]|$)/.test(runtime.id)
       return {
-        // A fresh route for the selected session only; shared catalog, provider and runtime objects stay unchanged.
-        model: nativeSteer
-            ? LanguageModel.update(runtime, { route: runtime.route.with({ transport: OpenAIResponses.nativeSteerTransport }) })
-            : runtime,
+        model: runtime,
         ref: Ref.make({
           id: selected.id,
           providerID: selected.providerID,
@@ -588,17 +562,9 @@ export const layer = Layer.effect(
         compaction: runtimeInfo.settings?.compaction,
         cache: runtimeInfo.settings?.cache,
         // The WebSocket transport can't present a client certificate, so `tls` keeps the model on HTTP.
-        // Otherwise the selected test session may use its WebSocket lane even while the provider default stays HTTP.
-        transport: Provider.tls(provider?.settings ?? {})
-          ? "http"
-          : nativeSteer
-            ? "websocket"
-            : provider?.settings?.transport,
+        transport: Provider.tls(provider?.settings ?? {}) ? "http" : provider?.settings?.transport,
         chunkTimeout: Provider.timeout(provider?.settings?.chunkTimeout),
-        ...(requested
-          ? { nativeTest: nativeSteer ? "active" : allowance ? "protocol-unsupported" : "allowance-missing" }
-          : {}),
-      } satisfies Resolved
+      }
     })
     const loadMedia = Effect.fnUntraced(function* <Runtime>(
       ref: Ref,
@@ -630,10 +596,10 @@ export const layer = Layer.effect(
       return (yield* models.available()).find((model) => hasPackage(model) && Model.supportsText(model))
     })
     return Service.of({
-      resolve: Effect.fn("ModelResolver.resolve")(function* (requested, options) {
+      resolve: Effect.fn("ModelResolver.resolve")(function* (requested) {
         const selected = requested ? yield* models.get(requested.providerID, requested.id) : yield* fallback()
         if (!selected) return undefined
-        return yield* load(selected, requested?.variant, options)
+        return yield* load(selected, requested?.variant)
       }),
       fallback,
       resolveModel: load,
@@ -645,35 +611,6 @@ export const layer = Layer.effect(
       }),
       resolveDecision: Effect.fn("ModelResolver.resolveDecision")(function* (ref) {
         return yield* loadMedia(ref, "decision", isDecisionModel)
-      }),
-      nativeSteerSupport: Effect.fn("ModelResolver.nativeSteerSupport")(function* (requested) {
-        // Mirrors SessionRunnerModel: explicit selections come from the available catalog.
-        const selected = requested
-          ? (yield* models.available()).find((model) => model.providerID === requested.providerID && model.id === requested.id)
-          : yield* fallback()
-        if (!selected) return "model-unavailable" as const
-        const provider = yield* providers.get(selected.providerID)
-        if (provider?.settings?.nativeSteer !== "response.steer") return "allowance-missing" as const
-        if (!/^gpt-6(?:[.-]|$)/.test(selected.modelID)) return "protocol-unsupported" as const
-        // Construct the route only from built-in packages already in the binary: no credentials, no
-        // provider call and no package installation. Anything else cannot be established offline.
-        const route = yield* withVariant(selected, requested?.variant).pipe(
-          Effect.flatMap((variant) =>
-            fromCatalogModel(
-              { ...variant, settings: Provider.mergeOverlay(provider.settings, Provider.modelSettings(variant.settings)) },
-              undefined,
-              {
-                loadPackage: (specifier) =>
-                  specifier.startsWith("@opencode/ai/")
-                    ? Provider.loadPackage(specifier)
-                    : Effect.fail(new Provider.LoadError({ package: specifier, cause: new globalThis.Error("not built in") })),
-              },
-            ),
-          ),
-          Effect.option,
-        )
-        if (route._tag === "None") return "model-unavailable" as const
-        return route.value.route.protocol === OpenAIResponses.protocol.id ? ("allowed" as const) : ("protocol-unsupported" as const)
       }),
     })
   }),

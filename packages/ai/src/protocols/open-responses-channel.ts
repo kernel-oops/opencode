@@ -28,7 +28,6 @@ export interface Options {
   readonly url?: (url: string) => string
   readonly headers?: (headers: Headers.Headers) => Headers.Headers
   readonly continuation?: OpenResponsesContinuation.Shape
-  readonly nativeSteer?: boolean
 }
 
 export interface Prepared {
@@ -52,18 +51,11 @@ const message = (body: unknown) =>
 const observer = (options: Options) => {
   let responseID: string | undefined
   let terminal = false
-  let current: ChannelCreate | undefined
   return Effect.fnUntraced(function* (
-    create: ChannelCreate,
+    _create: ChannelCreate,
     frame: string,
     event: OpenResponses.Event,
   ): Effect.fn.Return<ChannelObservation, AIError> {
-    // Each create starts a fresh response, e.g. a retried full send on the same driver after a steering rotation.
-    if (create !== current) {
-      current = create
-      responseID = undefined
-      terminal = false
-    }
     if (terminal)
       return yield* ProviderShared.eventError(
         options.id,
@@ -137,25 +129,17 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           input.webSocket && (options.enabled?.(parts.url) ?? true)
             ? yield* Effect.gen(function* () {
                 const request = yield* message(parts.jsonBody)
-                const continued = OpenResponsesContinuation.driver({
-                  id: options.id,
-                  name: options.name,
-                  request,
-                  base: observer(options),
-                  continuation: options.continuation,
-                  steering:
-                    options.nativeSteer === true &&
-                    options.id === "openai-responses" &&
-                    typeof request.model === "string" &&
-                    /^gpt-6(?:[.-]|$)/.test(request.model) &&
-                    request.context_management === undefined &&
-                    request.conversation === undefined,
-                })
                 return {
                   url: yield* WebSocketTransport.toWebSocketUrl(options.url?.(parts.url) ?? parts.url),
                   headers,
                   rotateAfterMs: options.rotateAfterMs,
-                  driver: continued,
+                  driver: OpenResponsesContinuation.driver({
+                    id: options.id,
+                    name: options.name,
+                    request,
+                    base: observer(options),
+                    continuation: options.continuation,
+                  }),
                 }
               })
             : undefined

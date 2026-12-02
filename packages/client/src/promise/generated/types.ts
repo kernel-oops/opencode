@@ -166,73 +166,6 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
-export type SessionNativeTestNativeSteer = false | "response.steer"
-
-export type SessionNativeTestDebug = false | "metadata"
-
-export type SessionNativeTestReason =
-  | "not-requested"
-  | "allowed"
-  | "active"
-  | "allowance-missing"
-  | "protocol-unsupported"
-  | "native-interrupt-conflict"
-  | "model-unavailable"
-
-export type SessionNativeTestKind =
-  | "execution-started"
-  | "execution-finished"
-  | "channel-retired"
-  | "connect"
-  | "connect-failed"
-  | "reuse"
-  | "rotate"
-  | "send"
-  | "send-not-sent"
-  | "send-ambiguous"
-  | "fallback"
-  | "parent-created"
-  | "steer-sent"
-  | "steer-send-unknown"
-  | "steer-accepted"
-  | "progress"
-  | "terminal"
-  | "lease"
-  | "handoff"
-  | "successor-created"
-  | "adopt"
-  | "timer-armed"
-  | "timer-expired"
-  | "timer-cancelled"
-  | "closed"
-  | "poisoned"
-
-export type SessionNativeTestCategory =
-  | "affinity"
-  | "age"
-  | "completed"
-  | "interrupted"
-  | "steered"
-  | "incomplete"
-  | "provider-failure"
-  | "rejected"
-  | "ready"
-  | "required-input"
-  | "lease-lost"
-  | "successor-timeout"
-  | "unbound-successor"
-  | "unexpected-frame"
-  | "transport-or-decoder-failure"
-  | "receipt"
-  | "parent-idle"
-  | "drain"
-  | "stream-failures"
-  | "message-too-large"
-  | "connect-failure"
-  | "not-sent"
-  | "peer-close"
-  | "transport"
-
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -800,21 +733,6 @@ export type SessionStatsTools =
   | { mode: "summary"; totals: SessionStatsToolTotals }
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
 
-export type SessionNativeTestSettings = { nativeSteer: SessionNativeTestNativeSteer; debug: SessionNativeTestDebug }
-
-export type SessionNativeTestRecord = {
-  seq: number
-  at: number
-  execution: number
-  exchange: number
-  kind: SessionNativeTestKind
-  category?: SessionNativeTestCategory
-  count?: number
-  budgetMs?: number
-  elapsedMs?: number
-  closeCode?: number
-}
-
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
 export type InstructionEntrySnapshot = Array<{ key: InstructionEntryKey; value: JsonValue; removed: boolean }>
@@ -1270,8 +1188,6 @@ export type ProviderSettings = {
   compaction?: ProviderCompaction
   cache?: ProviderCache
   transport?: ProviderTransport
-  nativeInterrupt?: string
-  nativeSteer?: "response.steer"
   encoding?: ProviderEncoding
   tls?: ProviderTls
 } & { [x: string]: any }
@@ -1287,8 +1203,6 @@ export type ConfigProviderSettings = {
   compaction?: ProviderCompaction
   cache?: ProviderCache
   transport?: ProviderTransport
-  nativeInterrupt?: string
-  nativeSteer?: "response.steer"
   encoding?: ProviderEncoding
   tls?: ProviderTls
 } & { [x: string]: JsonValue | null }
@@ -1407,14 +1321,6 @@ export type FormState =
   | { status: "pending" }
   | { status: "answered"; answer: FormAnswer }
   | { status: "cancelled"; message?: string }
-
-export type SessionNativeTestExecution = {
-  id: number
-  active: boolean
-  settings: SessionNativeTestSettings
-  transport?: "http" | "websocket"
-  reason?: SessionNativeTestReason
-}
 
 export type SessionAgentSelected = {
   id: EventID
@@ -1574,92 +1480,6 @@ export type SessionExecutionStarted = {
   data: { sessionID: SessionID }
 }
 
-export type SessionNativeControlRequested = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.requested"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    attemptID: EventID
-    assistantMessageID: SessionMessageID
-    steer?: {
-      version: 1
-      protocol: "response.steer"
-      inboxIDs: [SessionMessageID, ...Array<SessionMessageID>]
-      parentResponseID: string
-      model: ModelRef
-    }
-  }
-}
-
-export type SessionNativeControlAccepted = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.accepted"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; attemptID: EventID; steerID: string }
-}
-
-export type SessionNativeControlContinuationRequested = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.continuation-requested"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; attemptID: EventID; callIDs: [string, ...Array<string>] }
-}
-
-export type SessionNativeControlCommitted = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.committed"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    attemptID: EventID
-    successorResponseID: string
-    successorAssistantID: SessionMessageID
-  }
-}
-
-export type SessionNativeControlRejected = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.rejected"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; attemptID: EventID; code: string }
-}
-
-export type SessionNativeControlSettled = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.settled"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; attemptID: EventID; outcome: "verified" | "completed" | "user-recovery" }
-}
-
-export type SessionNativeControlUnresolved = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.native-control.unresolved"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; attemptID: EventID; message: string; wireBody?: string }
-}
-
 export type SessionExecutionSucceeded = {
   id: EventID
   created: number
@@ -1781,16 +1601,6 @@ export type SessionStepStreamed = {
   data: { sessionID: SessionID; assistantMessageID: SessionMessageID }
 }
 
-export type SessionStepObserved = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.step.observed"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; native: { [x: string]: JsonValue } }
-}
-
 export type SessionStepInterrupted = {
   id: EventID
   created: number
@@ -1802,7 +1612,6 @@ export type SessionStepInterrupted = {
     sessionID: SessionID
     assistantMessageID: SessionMessageID
     reason: "steer"
-    nativeReceipt?: { responseID: string; output: Array<any> }
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
     snapshot?: SnapshotID
@@ -1825,27 +1634,6 @@ export type SessionStepEnded = {
     native?: SessionMessageNative1
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    snapshot?: SnapshotID
-    files?: Array<RelativePath>
-  }
-}
-
-export type SessionStepNativeEnded = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "session.step.native-ended"
-  durable: { aggregateID: string; seq: EventSeq; version: 1 }
-  location?: LocationRef
-  data: {
-    sessionID: SessionID
-    assistantMessageID: SessionMessageID
-    protocol: "response.steer"
-    boundary: "steered" | "completed"
-    finish: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
-    rawFinish?: string
-    native?: SessionMessageNative1
-    usage?: { cost: MoneyUSD; tokens: TokenUsageInfo }
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -3062,19 +2850,6 @@ export type SessionMessageAssistantTool = {
 
 export type FormFields = [FormField, ...Array<FormField>]
 
-export type SessionNativeTestStatus = {
-  sessionID: SessionID
-  serverRun: string
-  requested: SessionNativeTestSettings
-  effective: SessionNativeTestSettings
-  pending: boolean
-  supported: boolean
-  reason: SessionNativeTestReason
-  execution?: SessionNativeTestExecution
-  unresolvedFence: boolean
-  diagnostics: { records: Array<SessionNativeTestRecord>; dropped: number; coalesced: number; progress: number }
-}
-
 export type SessionInboxItem =
   | { type: "user"; payload: SessionInboxUserPayload1; delivery: SessionInboxDelivery }
   | { type: "synthetic"; payload: SessionInboxSyntheticPayload1; delivery: SessionInboxDelivery }
@@ -3326,13 +3101,6 @@ export type SessionEventDurable =
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
   | SessionExecutionStarted
-  | SessionNativeControlRequested
-  | SessionNativeControlAccepted
-  | SessionNativeControlContinuationRequested
-  | SessionNativeControlCommitted
-  | SessionNativeControlRejected
-  | SessionNativeControlSettled
-  | SessionNativeControlUnresolved
   | SessionExecutionSucceeded
   | SessionExecutionFailed
   | SessionExecutionInterrupted
@@ -3344,10 +3112,8 @@ export type SessionEventDurable =
   | SessionStepStarted
   | SessionStepFirstToken
   | SessionStepStreamed
-  | SessionStepObserved
   | SessionStepInterrupted
   | SessionStepEnded
-  | SessionStepNativeEnded
   | SessionStepFailed
   | SessionTextStarted
   | SessionTextEnded
@@ -3397,13 +3163,6 @@ export type V2Event =
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
   | SessionExecutionStarted
-  | SessionNativeControlRequested
-  | SessionNativeControlAccepted
-  | SessionNativeControlContinuationRequested
-  | SessionNativeControlCommitted
-  | SessionNativeControlRejected
-  | SessionNativeControlSettled
-  | SessionNativeControlUnresolved
   | SessionExecutionSucceeded
   | SessionExecutionFailed
   | SessionExecutionInterrupted
@@ -3415,10 +3174,8 @@ export type V2Event =
   | SessionStepStarted
   | SessionStepFirstToken
   | SessionStepStreamed
-  | SessionStepObserved
   | SessionStepInterrupted
   | SessionStepEnded
-  | SessionStepNativeEnded
   | SessionStepFailed
   | SessionTextStarted
   | SessionTextDelta
@@ -3619,34 +3376,6 @@ export type SkillNotFoundError = {
 }
 export const isSkillNotFoundError = (value: unknown): value is SkillNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SkillNotFoundError"
-
-export type SessionNativeTestUnsupportedError = {
-  readonly _tag: "SessionNativeTestUnsupportedError"
-  readonly reason:
-    | "not-requested"
-    | "allowed"
-    | "active"
-    | "allowance-missing"
-    | "protocol-unsupported"
-    | "native-interrupt-conflict"
-    | "model-unavailable"
-  readonly message: string
-}
-export const isSessionNativeTestUnsupportedError = (value: unknown): value is SessionNativeTestUnsupportedError =>
-  typeof value === "object" &&
-  value !== null &&
-  "_tag" in value &&
-  value["_tag"] === "SessionNativeTestUnsupportedError"
-
-export type SessionNativeTestLaneOccupiedError = {
-  readonly _tag: "SessionNativeTestLaneOccupiedError"
-  readonly message: string
-}
-export const isSessionNativeTestLaneOccupiedError = (value: unknown): value is SessionNativeTestLaneOccupiedError =>
-  typeof value === "object" &&
-  value !== null &&
-  "_tag" in value &&
-  value["_tag"] === "SessionNativeTestLaneOccupiedError"
 
 export type InstructionEntryValueTooLargeError = {
   readonly _tag: "InstructionEntryValueTooLargeError"
@@ -4499,18 +4228,6 @@ export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
 
-export type ExperimentalSessionNativeTestGetInput = { readonly sessionID: string }
-
-export type ExperimentalSessionNativeTestGetOutput = { data: SessionNativeTestStatus }["data"]
-
-export type ExperimentalSessionNativeTestPutInput = {
-  readonly sessionID: string
-  readonly nativeSteer: false | "response.steer"
-  readonly debug: false | "metadata"
-}
-
-export type ExperimentalSessionNativeTestPutOutput = { data: SessionNativeTestStatus }["data"]
-
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
 export type ExperimentalSessionInstructionsEntryListOutput = { data: Array<InstructionEntryInfo> }["data"]
@@ -5034,13 +4751,6 @@ export type EventSubscribeInput = {
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
         | "session.execution.started"
-        | "session.native-control.requested"
-        | "session.native-control.accepted"
-        | "session.native-control.continuation-requested"
-        | "session.native-control.committed"
-        | "session.native-control.rejected"
-        | "session.native-control.settled"
-        | "session.native-control.unresolved"
         | "session.execution.succeeded"
         | "session.execution.failed"
         | "session.execution.interrupted"
@@ -5052,10 +4762,8 @@ export type EventSubscribeInput = {
         | "session.step.started"
         | "session.step.first-token"
         | "session.step.streamed"
-        | "session.step.observed"
         | "session.step.interrupted"
         | "session.step.ended"
-        | "session.step.native-ended"
         | "session.step.failed"
         | "session.text.started"
         | "session.text.delta"

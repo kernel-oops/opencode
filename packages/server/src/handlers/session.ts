@@ -6,7 +6,6 @@ import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
-import { SessionNativeTest } from "@opencode/core/session/native-test"
 import { Form } from "@opencode/core/form"
 import { DateTime, Effect, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
@@ -42,7 +41,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const session = yield* Session.Service
     const selectClientModel = yield* SessionClientModel.make()
     const transfer = yield* SessionTransfer.Service
-    const nativeTest = yield* SessionNativeTest.Service
     const instructions = yield* InstructionEntry.Service
     const instances = yield* Instance.Service
     const requireSession = (sessionID: Session.ID) =>
@@ -581,24 +579,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               : session.queueInbox({ sessionID: ctx.params.sessionID, inboxID: ctx.params.inboxID }),
             `Pending input cannot change to ${ctx.payload.delivery}`,
           )
-        }),
-      )
-      .handle(
-        "session.nativeTest.get",
-        Effect.fn(function* (ctx) {
-          const info = yield* session
-            .get(ctx.params.sessionID)
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
-          return { data: yield* SessionNativeTest.status(nativeTest, info) }
-        }),
-      )
-      .handle(
-        "session.nativeTest.put",
-        Effect.fn(function* (ctx) {
-          const info = yield* session
-            .get(ctx.params.sessionID)
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
-          return { data: yield* SessionNativeTest.update(nativeTest, info, ctx.payload) }
         }),
       )
       .handle(

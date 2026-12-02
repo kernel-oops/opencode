@@ -1196,7 +1196,6 @@ const layer = Layer.effectDiscard(
     )
     yield* bus.project(SessionEvent.Step.FirstToken, (event) => run(db, event))
     yield* bus.project(SessionEvent.Step.Streamed, (event) => run(db, event))
-    yield* bus.project(SessionEvent.Step.Observed, (event) => run(db, event))
     yield* bus.project(SessionEvent.Step.Interrupted, (event) =>
       Effect.gen(function* () {
         yield* run(db, event)
@@ -1210,13 +1209,6 @@ const layer = Layer.effectDiscard(
         if (event.data.cost !== undefined && event.data.tokens !== undefined)
           yield* applyUsage(db, event.data.sessionID, { cost: event.data.cost, tokens: event.data.tokens }, event.created)
         else yield* touch(db, event)
-      }),
-    )
-    yield* bus.project(SessionEvent.Step.NativeEnded, (event) =>
-      Effect.gen(function* () {
-        yield* run(db, event)
-        // Absent usage is unknown, never zero.
-        if (event.data.usage) yield* applyUsage(db, event.data.sessionID, event.data.usage)
       }),
     )
     yield* bus.project(SessionEvent.Step.Failed, (event) =>
@@ -1296,9 +1288,8 @@ const layer = Layer.effectDiscard(
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
       }),
     )
-    yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.NativeEnded, SessionEvent.Step.Failed, SessionEvent.Step.Interrupted, SessionEvent.UsageRecorded]).pipe(
+    yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.Step.Interrupted, SessionEvent.UsageRecorded]).pipe(
       Stream.runForEach((event) => {
-        if (event.type === SessionEvent.Step.NativeEnded.type && event.data.usage === undefined) return Effect.void
         if (
           (event.type === SessionEvent.Step.Ended.type || event.type === SessionEvent.Step.Failed.type || event.type === SessionEvent.Step.Interrupted.type) &&
           (event.data.cost === undefined || event.data.tokens === undefined)

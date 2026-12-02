@@ -2,9 +2,8 @@
 # Never delete or narrow an entry to make a merge pass; changing this list needs the release controller's independent review.
 
 # Upstream #60498 (822594b9ae): reasoning is never replayed as ordinary text. Lost in merge ade24051c6, shipped B12-B14.
-packages/core test/reasoning-replay-invariant.test.ts      matrix over error/steer/finish/native receipts/model switch
+packages/core test/reasoning-replay-invariant.test.ts      matrix over error/steer/finish/legacy native receipts/model switch
 packages/core test/session-runner-message.test.ts          upstream #60498 expectations plus fork replay cases
-packages/core test/session-native-crash-replay.test.ts     done-receipt recovery stays structured reasoning
 packages/core test/anthropic-legacy-replay.test.ts         interrupted/cross-provider reasoning never becomes Anthropic text
 
 # f8a78b89: experimental flags are read per field across config documents, not from the last whole experimental block.
@@ -19,8 +18,6 @@ packages/core test/session-activity.test.ts                hook B: I1 (R1 report
 packages/core test/automation-plugin-trigger.test.ts       hook A: expires required, claim before run, breaker and reset, waiting provider, reload reopen
 # B17 v2.2.7 overlap: upstream rewrote flag.ts around a required build-metadata service (#62686); the fork's per-field read must stay inside it.
 packages/core test/flag.test.ts                            per-field flags across documents; every flag off in a latest release build
-# B17 v2.2.7 overlap: upstream's model resolve hook (#62997) added a request argument; the fork's native test policy is the separate options argument.
-packages/core test/session-generate.test.ts                only primary resolution reads the native test snapshot; generation stays HTTP
 packages/core test/plugin/task-callback.test.ts          allowlisted root/nested agents keep tools on subagent-report turns (B19 option B); others report-only
 packages/core test/subagent-task-control-reports.test.ts  task_cancel/stop-all suppress only the cancelled period; pause holds reports; woken workers report again (B19)
 packages/core test/session-task-control.test.ts  persisted descendant ownership stops shells without deleting output; stop-response preserves background work
@@ -35,5 +32,3 @@ packages/client test/solid-inbox-race.test.ts              accepted prompt survi
 # B17 review: upstream #62796 answers RPCs before plugin activation; a combined plugin's TUI half (KCP's DCP panel) must recover.
 flags packages/tui --timeout 30000
 packages/tui test/plugin-rpc-readiness.test.tsx            rpc.unavailable setup retries when the server half is active (cold and reload); genuine failures stay
-# B17 review: the native test lane's supported path needs a GPT-6 Responses identity; the HTTP API must reach it.
-packages/server test/session-native-test.test.ts           exact-session lane status/enable/disable/isolation; non-Responses and non-GPT-6 refused

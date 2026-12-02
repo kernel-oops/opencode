@@ -146,7 +146,6 @@ export interface Interface {
 export interface StreamOptions {
   readonly http?: HttpMiddleware
   readonly webSocket?: WebSocketChannelExecutor
-  readonly providerObservation?: (observation: Record<string, unknown>) => Effect.Effect<void>
 }
 
 export interface StreamMethod {
@@ -447,22 +446,15 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
                 let state = protocol.stream.initial(request)
                 const parsed = events.pipe(
                   Stream.mapEffect(({ event, frame }) =>
-                    (protocol.stream.steered?.is(event)
-                        ? protocol.stream.steered.finish(state, event)
-                        : protocol.stream.step(state, event)).pipe(
+                    protocol.stream.step(state, event).pipe(
                       Effect.catchCause((cause) =>
                         Effect.fail(streamError(route, `Failed to parse ${route} event`, cause)),
                       ),
-                      Effect.flatMap(([next, output]) => {
-                        const observation = options?.providerObservation
-                          ? protocol.stream.observation?.(state, next) : undefined
+                      Effect.map(([next, output]) => {
                         state = next
-                        const emitted = request.includeRaw && isProviderFrame(frame)
+                        return request.includeRaw && isProviderFrame(frame)
                           ? [LLMEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
                           : output
-                        return observation
-                          ? options!.providerObservation!(observation).pipe(Effect.as(emitted))
-                          : Effect.succeed(emitted)
                       }),
                       Effect.mapError(frameError(frame, event)),
                     ),

@@ -103,10 +103,6 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
-  ExperimentalSessionNativeTestGetInput,
-  ExperimentalSessionNativeTestGetOutput,
-  ExperimentalSessionNativeTestPutInput,
-  ExperimentalSessionNativeTestPutOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -1191,31 +1187,6 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
-        nativeTest: {
-          get: (input: ExperimentalSessionNativeTestGetInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalSessionNativeTestGetOutput }>(
-              {
-                method: "GET",
-                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/native-test`,
-                successStatus: 200,
-                declaredStatuses: [400, 401, 404, 503],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-          put: (input: ExperimentalSessionNativeTestPutInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalSessionNativeTestPutOutput }>(
-              {
-                method: "PUT",
-                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/native-test`,
-                body: { nativeSteer: input["nativeSteer"], debug: input["debug"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 404, 409, 503],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-        },
         instructions: {
           entry: {
             list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>

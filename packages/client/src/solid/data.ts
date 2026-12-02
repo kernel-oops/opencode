@@ -1276,21 +1276,6 @@ export function createData(config: CreateDataInput) {
         })
         return
       }
-      case "session.step.native-ended":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.completed = event.created
-          assistant.finish = event.data.finish
-          assistant.rawFinish = event.data.rawFinish
-          // Merge: done-item proof observed during the response survives its terminal.
-          assistant.native = { ...assistant.native, ...event.data.native }
-          // Absent usage is unknown: keep it absent rather than projecting zero.
-          if (event.data.usage) {
-            assistant.cost = event.data.usage.cost
-            assistant.tokens = event.data.usage.tokens
-          }
-          if (event.data.snapshot) assistant.snapshot = { ...assistant.snapshot, end: event.data.snapshot }
-        })
-        return
       case "session.step.failed":
         // A budget refusal means the cached usage limits are out of date, which is what the refusal sends people to.
         if (

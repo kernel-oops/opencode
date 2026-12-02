@@ -37,11 +37,8 @@ const model = SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "gpt-5.5"
   limit: { context: 200_000, output: 32_000 },
 })
 const transport = SessionModelTransport.Service.of({
-  steer: () => Effect.succeed(false),
-  hasPendingInput: () => false,
   bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
   close: () => Effect.void,
-  retire: () => Effect.void,
   closeAll: Effect.void,
 })
 
@@ -403,8 +400,6 @@ describe("SessionModelRequest HTTP hooks", () => {
       const bound: Array<{ url: string; headers: Record<string, string> }> = []
       const frames: string[] = []
       const websocketTransport = SessionModelTransport.Service.of({
-        steer: () => Effect.succeed(false),
-        hasPendingInput: () => false,
         bind: (_sessionID, interceptor) => ({
           execute: () =>
             Effect.gen(function* () {
@@ -419,7 +414,6 @@ describe("SessionModelRequest HTTP hooks", () => {
             }),
         }),
         close: () => Effect.void,
-        retire: () => Effect.void,
         closeAll: Effect.void,
       })
       const requests = yield* SessionModelRequest.Service.pipe(

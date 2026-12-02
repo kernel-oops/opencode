@@ -43,15 +43,11 @@ export interface Interface {
     { readonly info: Model.Info; readonly variant: Model.VariantID | undefined },
     ModelNotSelectedError | ModelUnavailableError
   >
-  /**
-   * Availability is sampled lazily for each explicitly selected model resolution. `options` carries the
-   * primary execution's native test policy; auxiliary resolutions omit it.
-   */
+  /** Availability is sampled lazily for each explicitly selected model resolution. */
   readonly resolve: (
     session: SessionSchema.Info,
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
-    options?: ModelResolver.Options,
   ) => Effect.Effect<Resolved, Error>
 }
 
@@ -111,7 +107,7 @@ const layer = Layer.effect(
     })
     return Service.of({
       select,
-      resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, available, request, options) {
+      resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, available, request) {
         const selected = yield* select(session, available)
         const ref = Model.Ref.make({
           providerID: selected.info.providerID,
@@ -125,9 +121,9 @@ const layer = Layer.effect(
           model: ref,
         })).model
         if (model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant)
-          return yield* resolver.resolveModel(selected.info, selected.variant, options)
+          return yield* resolver.resolveModel(selected.info, selected.variant)
         // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
-        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model, options) : undefined
+        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model) : undefined
         if (resolved) return resolved
         return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
       }),

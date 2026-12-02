@@ -62,24 +62,11 @@ const created = DateTime.makeUnsafe(0)
 test("interrupted and cross-provider reasoning never compiles to Anthropic assistant text", async () => {
   const assistant = (model: Model.Ref, extra: Partial<SessionMessage.Assistant>, content: SessionMessage.Assistant["content"]) =>
     SessionMessage.Assistant.make({ id: SessionMessage.ID.make("msg_reasoning"), type: "assistant", agent: "build" as never, model, content, time: { created, completed: created }, ...extra })
-  const openai = { providerID: "openai", id: "gpt-fixture" } as Model.Ref
   const cases = [
     assistant(ref, { interruption: "steer" }, [
       { type: "reasoning", text: "Hidden thought", native: { signature: "sig" }, time: { created, completed: created } },
       { type: "text", text: "Visible answer" },
     ]),
-    ...[{ nativeInterrupted: true }, { nativeObserved: true }].map((native) => assistant(openai, { native: { ...native, completedOutputItems: [
-      { type: "reasoning", id: "rs_done", summary: [{ type: "summary_text", text: "Hidden thought" }] },
-      { type: "message", id: "msg_done", content: [{ type: "output_text", text: "Visible answer" }] },
-    ] } }, [
-      { type: "reasoning", text: "Hidden thought", native: { itemId: "rs_done" }, time: { created, completed: created } },
-      { type: "text", text: "Visible answer", native: { itemId: "msg_done" } },
-    ])),
-    // Done receipts without published display parts.
-    assistant(openai, { native: { nativeObserved: true, completedOutputItems: [
-      { type: "reasoning", id: "rs_done", summary: [{ type: "summary_text", text: "Hidden thought" }] },
-      { type: "message", id: "msg_done", content: [{ type: "output_text", text: "Visible answer" }] },
-    ] } }, []),
   ]
   for (const message of cases) {
     const messages = toLLMMessages([message], ref, "anthropic")
