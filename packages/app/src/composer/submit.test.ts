@@ -393,7 +393,7 @@ describe("Composer submission", () => {
     await approving
     expect(composerSubmitView(submission.state()).canSubmit).toBe(true)
     expect(state.current()).toEqual([{ type: "text", content: "newer draft", start: 0, end: 11 }])
-    expect(state.context.items()).toMatchObject([{ key: "quote:c=selected" }])
+    expect(JSON.parse(JSON.stringify(state.context.items()))).toMatchObject([{ key: "quote:c=selected" }])
     expect(calls).toEqual([])
   })
 

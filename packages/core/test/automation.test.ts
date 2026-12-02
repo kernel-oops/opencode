@@ -1724,8 +1724,9 @@ describe("Automation", () => {
             state: "before",
           })
         expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (1)")
-        expect((yield* automations.get(blocked.id)).lastOutput).toBe(
-          "Cannot start subagent helper: Permission denied: subagent",
+        // Fork: a permission denial also names the rule that decided it.
+        expect((yield* automations.get(blocked.id)).lastOutput).toMatch(
+          /^Cannot start subagent helper: Permission denied: subagent\b/,
         )
         expect(
           (yield* Effect.forEach(rows.slice(1), (row) => automations.get(row.id))).map((row) => row.lastOutput),
