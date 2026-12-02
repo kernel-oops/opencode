@@ -16,7 +16,6 @@ import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
-import { Database } from "../../database/database.js"
 import { SessionInbox } from "../inbox.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
@@ -64,6 +63,9 @@ interface Input {
     retry: boolean,
   ) => Effect.Effect<{ readonly retry: false } | SessionRunnerRetry.Decision>
   readonly recoverContinuation: boolean
+  /** A tool whose successful call ends this turn without another model step. */
+  readonly endsTurnTool?: string
+  /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
 }
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -76,9 +78,9 @@ export const make = Effect.gen(function* () {
   const llm = yield* LLMClient.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
-  const db = (yield* Database.Service).db
+  const inbox = yield* SessionInbox.Service
   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
-    const gate = input.steering ?? (yield* SessionInbox.watch(db, input.sessionID))
+    const gate = input.steering ?? (yield* inbox.watch(input.sessionID))
     if (gate.invalidated()) return Outcome.Steered()
     const toolScope = yield* Effect.scope
     const pendingStartSnapshot = yield* snapshots.capture().pipe(Effect.forkScoped)
@@ -102,6 +104,7 @@ export const make = Effect.gen(function* () {
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })
+    let endsTurn = false
     const toolRuns: Array<{
       readonly call: ToolCall
       readonly fiber: Fiber.Fiber<void, Permission.DeclinedError | QuestionTool.CancelledError>
@@ -155,7 +158,10 @@ export const make = Effect.gen(function* () {
                 const fiber = yield* Effect.uninterruptibleMask((restore) =>
                   restore(executeTool(event, cancel)).pipe(
                     Effect.flatMap(toolOutput.truncate),
-                    Effect.flatMap((outcome) => publisher.toolExecution(event.id, event.name, outcome)),
+                    Effect.flatMap((outcome) => {
+                      if (input.endsTurnTool !== undefined && event.name === input.endsTurnTool) endsTurn = true
+                      return publisher.toolExecution(event.id, event.name, outcome)
+                    }),
                     Effect.catchTag("Tool.Error", (error) =>
                       publisher.failTool(event.id, toSessionError(error), error.metadata).pipe(Effect.asVoid),
                     ),
@@ -350,7 +356,8 @@ export const make = Effect.gen(function* () {
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
         if (tools.interrupted && Exit.isFailure(joined)) return yield* Effect.failCause(joined.cause)
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
-        const needsContinuation = input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
+        const needsContinuation =
+          !endsTurn && input.prepared.request.toolChoice?.type !== "none" && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
         return Outcome.Completed({ needsContinuation })
       }),

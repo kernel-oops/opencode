@@ -16,6 +16,7 @@ import { PluginHooks } from "../src/plugin/hooks"
 import { testEffect } from "./lib/effect"
 import { Location } from "@opencode/core/location"
 import { tempLocationLayer } from "./fixture/location"
+import { noToolCalls } from "./lib/tool"
 
 const registryTests = testEffect(
   AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHooks.node]), [
@@ -189,6 +190,7 @@ test("real NewSession Input projects only the Anthropic declaration; original va
     messageID: SessionMessage.ID.make("msg_fixture"),
     id: Tool.CallID.make("call_fixture"),
     progress: () => Effect.void,
+    tool: noToolCalls,
   }
   for (const input of invalidSessionArguments)
     expect(Exit.isFailure(await Effect.runPromiseExit(execute(tool, input, context)))).toBe(true)

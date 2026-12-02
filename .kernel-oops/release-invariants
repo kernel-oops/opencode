@@ -21,6 +21,8 @@ packages/core test/flag.test.ts                            per-field flags acros
 packages/core test/plugin/task-callback.test.ts          allowlisted root/nested agents keep tools on subagent-report turns (B19 option B); others report-only
 packages/core test/subagent-task-control-reports.test.ts  task_cancel/stop-all suppress only the cancelled period; pause holds reports; woken workers report again (B19)
 packages/core test/session-task-control.test.ts  persisted descendant ownership stops shells without deleting output; stop-response preserves background work
+# B23 v2.4.3: upstream rebuilt the MCP suite (#67018) and replaced server status with phases; the fork's shutdown must keep closing.
+packages/core test/mcp/shutdown.test.ts                    Location shutdown stops local servers and attached stacks; nothing restarts them
 
 # B15 v2.2.6 overlap: upstream's composer submit machine owns sends; the fork's typed review approval must join it.
 flags packages/app --conditions=solid --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts

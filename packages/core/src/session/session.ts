@@ -19,6 +19,7 @@ import {
   InvalidContextBudgetError,
   NotFoundError,
   PromptConflictError,
+  ShellStartError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
@@ -275,9 +276,12 @@ export const make = Effect.fn("Session.make")(function* () {
             description: input.command,
             metadata: { source: "shell", state: "error" },
             resume: false,
-          }),
+          }).pipe(
+            Effect.catchTag("Session.NotFoundError", () => Effect.void),
+            Effect.orDie,
+          ),
         ),
-        Effect.orDie,
+        Effect.mapError((error) => new ShellStartError({ sessionID, message: error.message })),
       )
       yield* bus.publish(
         SessionEvent.Shell.Started,

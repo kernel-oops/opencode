@@ -26,7 +26,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, Option, Stream } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(Layer.mergeAll(
-  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, ToolOutput.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),
   ]),
   TestLLM.testLayer(),

@@ -21,7 +21,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Duration, Effect, Fiber, Layer, LayerMap, RcMap, Schema, Stream } from "effect"
+import { Context, Deferred, Duration, Effect, Fiber, Layer, LayerMap, Schema, Stream } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { LanguageModel, LLMClient } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
@@ -378,7 +378,7 @@ it.live(
         yield* Fiber.join(item.fiber)
         expect((yield* request(route, { decision: "review_once" })).status).toBe(404)
       }
-      expect(Array.from(yield* RcMap.keys(locations.rcMap))).toEqual([])
+      expect(yield* locations.keys).toEqual([])
     }),
   15_000,
 )

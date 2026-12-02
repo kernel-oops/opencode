@@ -296,5 +296,6 @@ const nodeDeps = [
 export const node: LayerNode.Provider<
   never,
   FileSystem.DirectoryAccessDeniedError | FileSystem.DirectoryNotFoundError | PersistentPty.UnavailableError,
-  typeof Node.tags.values.location
+  typeof Node.tags.values.location,
+  false
 > = makeLocationNode({ name: "plugin-supervisor", layer, deps: nodeDeps })

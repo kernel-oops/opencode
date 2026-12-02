@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Deferred, Effect, Fiber, Layer, LayerMap } from "effect"
+import { Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { eq } from "drizzle-orm"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -152,7 +152,7 @@ const nativeLocations = makeGlobalNode({
             }).pipe(Effect.orDie),
         }),
       )
-      return yield* LayerMap.make(
+      return yield* LocationServiceMap.make(
         (_ref: Location.Ref) =>
           Layer.mergeAll(
             LayerNode.compile(LayerNode.group([PluginHooks.node, Image.node, Skill.node, Plugin.node]), {

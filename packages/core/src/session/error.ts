@@ -85,6 +85,12 @@ export class CompactionConflictError extends Schema.TaggedError<CompactionConfli
   },
 ) {}
 
+/** Experimental: a requested session cwd that cannot be used, such as a missing directory or an unknown machine. */
+export class CwdError extends Schema.TaggedError<CwdError>()("Session.CwdError", {
+  cwd: Schema.String,
+  message: Schema.String,
+}) {}
+
 export class BusyError extends Schema.TaggedError<BusyError>()("Session.BusyError", {
   sessionID: SessionSchema.ID,
 }) {}
@@ -101,6 +107,12 @@ export class InvalidContextBudgetError extends Schema.TaggedError<InvalidContext
 export class InboxConflictError extends Schema.TaggedError<InboxConflictError>()("Session.InboxConflictError", {
   sessionID: SessionSchema.ID,
   inboxID: SessionMessage.ID,
+}) {}
+
+/** A user shell command that could not start, for example because the session's workspace failed to wake. */
+export class ShellStartError extends Schema.TaggedError<ShellStartError>()("Session.ShellStartError", {
+  sessionID: SessionSchema.ID,
+  message: Schema.String,
 }) {}
 
 export class SkillNotFoundError extends Schema.TaggedError<SkillNotFoundError>()("Session.SkillNotFoundError", {

@@ -38,6 +38,7 @@ import { Session } from "@opencode/core/session"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { SharedCache } from "@opencode/core/shared-cache"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -148,6 +149,7 @@ export const makePluginTestLayer = (
       Job.node,
       KV.node,
       Mcp.node,
+      SessionInbox.node,
       Session.node,
       SessionStore.node,
       SessionExecution.node,

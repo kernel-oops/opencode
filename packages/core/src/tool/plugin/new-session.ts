@@ -173,6 +173,7 @@ export const Plugin = {
     | Bus.Service
     | Database.Service
     | Git.Service
+    | SessionInbox.Service
     | LocationServiceMap.Service
     | Scope.Scope
   > {
@@ -183,6 +184,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const location = yield* Location.Service
     const bus = yield* Bus.Service
+    const inbox = yield* SessionInbox.Service
     const db = (yield* Database.Service).db
     const git = yield* Git.Service
     const locations = yield* LocationServiceMap.Service
@@ -200,7 +202,7 @@ export const Plugin = {
       row: Row,
     ): Effect.fn.Return<void, Session.NotFoundError | Session.SyntheticConflictError> {
       if (!row.terminal || row.notification_admitted) return
-      yield* SessionInbox.serialized(
+      yield* inbox.serialized(
         // Serialize observers of this owner, not admission to its distinct creator.
         // Synthetic admission now takes the creator's non-re-entrant inbox mutex.
         row.session_id,

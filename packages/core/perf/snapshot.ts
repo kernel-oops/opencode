@@ -248,6 +248,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const { Session } = await import("../src/session")
   const { SessionMessage } = await import("../src/session/message")
   const { SessionProjector } = await import("../src/session/projector")
+  const { SessionInbox } = await import("../src/session/inbox")
   const { SessionRunnerModel } = await import("../src/session/runner/model")
   const { SessionStep } = await import("../src/session/runner/step")
   const { SessionTable } = await import("../src/session/sql")
@@ -328,7 +329,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
       Effect.provide(layer),
       Effect.provide(
         Layer.merge(
-          AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
+          AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, SessionInbox.node, ToolOutput.node]), [
             Bus.node.replace(Bus.configured({ persist: true })),
           ]),
           TestLLM.testLayer(),

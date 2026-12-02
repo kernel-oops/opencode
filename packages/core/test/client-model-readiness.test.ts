@@ -1,10 +1,9 @@
 import { expect } from "bun:test"
-import { Context, Deferred, Effect, Exit, Fiber, Layer, LayerMap, Schema } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { Document, Info } from "@opencode/schema/config"
 import { Config } from "@opencode/core/config"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Database } from "@opencode/core/database/database"
-import type { FileSystem } from "@opencode/core/filesystem"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
@@ -70,9 +69,9 @@ it.effect("native selection waits for its location's real plugin activation befo
       }),
     )
     // Only these services are read from the cached location; both implementations are real, not always-ready mocks.
-    const locations = (yield* LayerMap.make((_ref: Location.Ref) =>
-      Layer.succeedContext(context),
-    )) as unknown as LayerMap.LayerMap<Location.Ref, LocationServices, FileSystem.DirectoryNotFoundError>
+    const locations = yield* LocationServiceMap.make((_ref: Location.Ref) =>
+      Layer.succeedContext(context) as unknown as Layer.Layer<LocationServices>,
+    )
     const selected = effortRef("wire", "alternate", "other")
     const selection = yield* SessionClientModel.select({ sessionID: owner.id, model: selected }).pipe(
       Effect.provideService(LocationServiceMap.Service, locations),

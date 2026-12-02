@@ -2,7 +2,7 @@ import { expect, setDefaultTimeout } from "bun:test"
 import path from "node:path"
 import { promisify } from "node:util"
 import { execFile } from "node:child_process"
-import { Deferred, Duration, Effect, Fiber, Layer, LayerMap, Schedule, Scope, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Schedule, Scope, Stream } from "effect"
 import { eq } from "drizzle-orm"
 import { Instance } from "@opencode/core/instance"
 import { Location } from "@opencode/core/location"
@@ -37,7 +37,7 @@ const instances = Layer.effect(
   Effect.gen(function* () {
     const global = yield* Global.Service
     const watcher = yield* Watcher.Test
-    const map = yield* LayerMap.make((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
+    const map = yield* LocationServiceMap.make((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
       idleTimeToLive: Duration.infinity,
     })
     const bindings: LayerNode.Replacements = [

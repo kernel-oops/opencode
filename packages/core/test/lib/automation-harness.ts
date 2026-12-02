@@ -1,7 +1,7 @@
 // Fork (B22'): a test graph for plugin triggers and session activity, with a mocked or a real SessionExecution driven by
 // a scripted runner. Shared by core tests and the staged automation-idle plugin's end-to-end tests.
 import { FileSystem } from "@opencode/core/filesystem"
-import { Effect, Layer, LayerMap, Stream } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Automation } from "@opencode/core/automation"
@@ -74,11 +74,13 @@ const locations = makeGlobalNode({
       const bus = yield* Bus.Service
       const { db } = yield* Database.Service
       const store = yield* SessionStore.Service
+      const inbox = yield* SessionInbox.Service
       const runner = Layer.succeed(
         SessionRunner.Service,
         SessionRunner.Service.of({
           drain: (input) =>
             SessionInbox.promote(db, bus, input.sessionID, input.promotable ?? "input").pipe(
+              Effect.provideService(SessionInbox.Service, inbox),
               Effect.andThen(Effect.suspend(() => turns.get(input.sessionID) ?? Effect.void)),
               Effect.as(SessionRunner.DrainResult.Complete()),
             ),
@@ -93,7 +95,7 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* LayerMap.make(
+      return yield* LocationServiceMap.make(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
@@ -135,7 +137,7 @@ const locations = makeGlobalNode({
       )
     }),
   ),
-  deps: [App.node, Bus.node, Database.node, SessionStore.node, PermissionSaved.node, Project.node],
+  deps: [App.node, Bus.node, Database.node, SessionStore.node, SessionInbox.node, PermissionSaved.node, Project.node],
 })
 
 /** A mocked SessionExecution: only turns started with `busy` are active. */
@@ -146,6 +148,7 @@ export const it = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       Automation.node,
       AutomationPluginTrigger.node,

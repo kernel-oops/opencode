@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Layer, RcMap, Schedule } from "effect"
+import { Deferred, Effect, Layer, Schedule } from "effect"
 import fs from "node:fs/promises"
 import { eq } from "drizzle-orm"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -46,7 +46,7 @@ const instanceNode = makeGlobalNode({
         live: (session) =>
           calls.forceLive === session.location.directory
             ? Effect.succeed(true)
-            : RcMap.has(locations.rcMap, LocationServiceMap.canonical(session.location)),
+            : locations.has(session.location),
       })
     }),
   ),

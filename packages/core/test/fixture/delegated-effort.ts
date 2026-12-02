@@ -17,7 +17,7 @@ import { NewSessionTable } from "@opencode/core/session/new-session.sql"
 import { Location } from "@opencode/core/location"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Effect, Layer, LayerMap } from "effect"
+import { Effect, Layer } from "effect"
 
 export const effortModel = (id = "fixture", enabled = true) =>
   Model.Info.make({
@@ -74,7 +74,7 @@ export const effortLocations = makeGlobalNode({
         effortModel("disabled", false),
         Model.Info.make({ ...effortModel("alternate"), providerID: Provider.ID.make("other") }),
       ]
-      return yield* LayerMap.make(
+      return yield* LocationServiceMap.make(
         (_ref: Location.Ref) =>
           Layer.merge(
             LayerNode.compile(LayerNode.group([PluginHooks.node, Image.node, Skill.node, Plugin.node]), {

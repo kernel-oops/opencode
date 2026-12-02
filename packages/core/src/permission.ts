@@ -1,6 +1,7 @@
 export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import { Context, Deferred, Duration, Effect, Layer, Schema, Scope } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
@@ -10,6 +11,7 @@ import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
+import { PermissionPolicy } from "./permission/policy.js"
 import { Wildcard } from "./util/wildcard.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -21,6 +23,7 @@ import { NewSessionTable } from "./session/new-session.sql.js"
 import { eq } from "drizzle-orm"
 import { realpath, stat } from "node:fs/promises"
 
+export * as Policy from "./permission/policy.js"
 const PermissionEffect = Permission.Effect
 export { PermissionEffect as Effect }
 export { Rule, Ruleset } from "@opencode/schema/permission"
@@ -143,27 +146,28 @@ export const REVIEW_REQUEST_EXPIRED_MESSAGE =
 export const PERMISSION_REQUEST_EXPIRED_MESSAGE =
   "The user did not answer this permission request within 2 minutes, so it was rejected and did not run. Do not stop or wait: carry on with any other work that does not depend on it. Tell the user in plain words exactly what you wanted to do and why. If the user says to go ahead, retry the same call once; the retry creates a fresh request for them to answer."
 
-/** Actions whose resources are file paths. */
-export const pathActions = ["external_directory", "read", "edit"] as const
+export { ignoresCase, pathActions } from "./permission/policy.js"
 
-/** macOS volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
-export function ignoresCase(action: string) {
-  return process.platform === "darwin" && pathActions.some((item) => item === action)
+/**
+ * What "Allow always" saves for a web URL: its site, so approving one page doesn't allow every URL. Rules match the URL
+ * as written, so the site is kept as written, with and without a path. The site ends where URL parsing ends it,
+ * including at `\`, which parsers treat as `/`. A URL with credentials or whitespace in its site
+ * (`https://opencode.ai@evil.com` goes to evil.com) saves only itself. Rules treat `*` and `?` as wildcards, so a site
+ * with either, such as `https://*`, gets no pattern, and neither does an unusual URL with either: no "Allow always".
+ */
+export function site(url: string) {
+  const origin = /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+  if (origin) return [origin, `${origin}/*`]
+  return /[*?]/.test(url) ? [] : [url]
 }
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
-  const ignoreCase = ignoresCase(action)
-  return (
-    rulesets
-      .flat()
-      .findLast(
-        (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
-      ) ?? {
-      action,
-      resource: "*",
-      effect: "ask",
-    }
-  )
+  return PermissionPolicy.evaluate(PermissionPolicy.fromRules(...rulesets), action, resource)
+}
+
+/** True when every resource for `action` is denied; trailing narrow denies preserve a blanket deny while any `allow` or `ask` keeps the action reachable. */
+export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]): boolean {
+  return PermissionPolicy.isActionDenied(PermissionPolicy.fromRules(...rulesets), action)
 }
 
 interface Layered {
@@ -451,7 +455,8 @@ const layer = Layer.effect(
     })
     const nested: Interface["nested"] = (call, parent) =>
       Effect.acquireRelease(
-        Effect.sync(() => void parents.set(call, parent)),
+        // A call nested in a nested call shows on the row the outer one shows on.
+        Effect.sync(() => void parents.set(call, parents.get(parent) ?? parent)),
         () => Effect.sync(() => void parents.delete(call)),
       )
 
@@ -633,8 +638,11 @@ const layer = Layer.effect(
       })
       const unattended = yield* Unattended
       if (finalEffect === "ask" && unattended !== undefined) {
-        const allowed = !manual && !reviewed && input.resources.every((resource) =>
-          evaluate(input.action, resource, [...all, ...unattended]).effect === "allow")
+        // Upstream #65945: when a hook downgraded `allow` to `ask`, unattended rules must allow the request
+        // themselves rather than inheriting the pre-hook `allow`.
+        const settled = effect === "ask" ? [...all, ...unattended] : unattended
+        const allowed = !manual && !reviewed && (effect === "ask" || input.resources.length > 0) &&
+          input.resources.every((resource) => evaluate(input.action, resource, settled).effect === "allow")
         if (allowed) return { effect: "allow" as const, rules: all }
         return {
           effect: "deny" as const,
@@ -664,11 +672,7 @@ const layer = Layer.effect(
         action: input.action,
         resources: input.resources,
         save: input.save,
-        // Tools copy optional inputs straight into metadata; undefined values are not JSON and would
-        // fail the HttpApi response encoder when clients list pending requests.
-        metadata:
-          input.metadata &&
-          Object.fromEntries(Object.entries(input.metadata).filter(([, value]) => value !== undefined)),
+        metadata: input.metadata && withoutUndefined(input.metadata),
         source: row(input.source),
         message,
       }
@@ -918,6 +922,16 @@ const layer = Layer.effect(
     return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
   }),
 )
+
+// Tools copy optional inputs straight into metadata, nested objects included; undefined values are not JSON
+// and would fail the HttpApi response encoder when clients list pending requests.
+function withoutUndefined(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(record)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, isRecord(value) ? withoutUndefined(value) : value]),
+  )
+}
 
 export const node = makeLocationNode({
   service: Service,
