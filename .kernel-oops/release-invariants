@@ -23,6 +23,8 @@ packages/core test/subagent-task-control-reports.test.ts  task_cancel/stop-all s
 packages/core test/session-task-control.test.ts  persisted descendant ownership stops shells without deleting output; stop-response preserves background work
 # B23 v2.4.3: upstream rebuilt the MCP suite (#67018) and replaced server status with phases; the fork's shutdown must keep closing.
 packages/core test/mcp/shutdown.test.ts                    Location shutdown stops local servers and attached stacks; nothing restarts them
+# B23 v2.4.3: upstream rewrote inbox boundaries (#66879) and its mutex (#66416); the fork's steering gate now sits on both.
+packages/core test/session-steering.test.ts                steering gate on the service mutex: no automatic cancellation, queue delivery kept
 
 # B15 v2.2.6 overlap: upstream's composer submit machine owns sends; the fork's typed review approval must join it.
 flags packages/app --conditions=solid --isolate --preload ../ui/test/solid-jsx.ts --preload ./happydom.ts
