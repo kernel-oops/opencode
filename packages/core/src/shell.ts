@@ -1201,6 +1201,12 @@ const layer = () =>
               // release (kill) the process before its exit is observed.
               yield* Deferred.await(command.done).pipe(Effect.catch(() => Effect.void))
             }),
+          ).pipe(
+            // Fork: a defect before `ready` settles (such as spawn throwing synchronously) reaches `create` as
+            // the same typed AppProcessError a failed spawn gives, not as a defect.
+            Effect.catchDefect((defect) =>
+              Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause: defect })),
+            ),
           ),
         )
         // Forward any pre-registration failure (AppProcessError, interruption, or closed Location) to `ready`
