@@ -352,6 +352,60 @@ describe("Anthropic Messages effort updates", () => {
       expect(opus48.body.output_config).toEqual({ effort: "low" })
     }),
   )
+  // A session that switched variants medium -> none -> medium on a thinking model (B23: Anthropic rejected "none").
+  const viaNone = [
+    Message.user("One."),
+    Message.effort({ effort: "none", previous: "medium" }),
+    Message.user("Two."),
+    Message.effort({ effort: "medium", previous: "none" }),
+    Message.user("Three."),
+  ]
+  const mantle = AmazonBedrock.amazonBedrock({ apiKey: "test", region: "us-east-1" })
+  const vertex = GoogleVertex.googleVertex({ accessToken: "test", location: "global", project: "test" })
+  for (const [label, model] of [
+    ["Anthropic", opus5],
+    ["Bedrock Mantle", mantle.model("anthropic.claude-opus-5-5", { api: "messages" })],
+    ["Vertex", vertex.model("claude-opus-5", { api: "messages" })],
+  ] as const) {
+    it.effect(`${label} strips every marker when history holds an effort Anthropic rejects`, () =>
+      Effect.gen(function* () {
+        const native = { thinking: { type: "adaptive" as const }, effort: "medium" }
+        const prepared = yield* compileRequest(ai.request({ model, messages: viaNone, native, cache: "none" }))
+        const plain = yield* compileRequest(
+          ai.request({
+            model,
+            messages: viaNone.filter((message) => message.role !== "system"),
+            native,
+            cache: "none",
+          }),
+        )
+
+        expect(systemMessages(prepared.body)).toHaveLength(0)
+        expect(prepared.body.output_config).toEqual({ effort: "medium" })
+        expect(prepared.body).toEqual(plain.body)
+      }),
+    )
+  }
+
+  it.effect("does not freeze a rejected previous effort as the top-level effort", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: opus5,
+          messages: [
+            Message.user("One."),
+            Message.effort({ effort: "low", previous: "minimal" }),
+            Message.user("Two."),
+          ],
+          native: { effort: "low" },
+          cache: "none",
+        }),
+      )
+
+      expect(systemMessages(prepared.body)).toHaveLength(0)
+      expect(prepared.body.output_config).toEqual({ effort: "low" })
+    }),
+  )
 })
 
 describe("OpenAI Responses effort updates", () => {
@@ -414,6 +468,25 @@ describe("OpenAI Responses effort updates", () => {
         { type: "configuration_update", reasoning: { effort: "low" } },
         { type: "configuration_update", reasoning: { effort: "medium" } },
       ])
+    }),
+  )
+
+  it.effect("keeps a switch to `none` as a configuration update", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: astra,
+          messages: [
+            Message.user("One."),
+            Message.effort({ effort: "none", previous: "medium" }),
+            Message.user("Two."),
+          ],
+          native: { reasoningEffort: "none" },
+        }),
+      )
+
+      expect(prepared.body.reasoning).toEqual({ effort: "medium" })
+      expect(updates(prepared.body)).toEqual([{ type: "configuration_update", reasoning: { effort: "none" } }])
     }),
   )
 

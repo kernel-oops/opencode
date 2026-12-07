@@ -1053,8 +1053,18 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
+// History can hold efforts only other providers accept, such as a switch to or from "none"; Anthropic rejects
+// them in `output_config`, so such a request drops every marker and sends the current effort instead.
+const ANTHROPIC_EFFORTS = new Set<string | undefined>([undefined, "low", "medium", "high", "xhigh", "max"])
+const hasForeignEffort = (request: LLMRequest) =>
+  request.messages.some((message) => {
+    const update = effortUpdate(message)
+    return update !== undefined && !(ANTHROPIC_EFFORTS.has(update.effort) && ANTHROPIC_EFFORTS.has(update.previous))
+  })
+
 const supportsEffortUpdates = (request: LLMRequest) => {
   if (isThinkingOff(request.native?.thinking)) return false
+  if (hasForeignEffort(request)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
   const version = claudeVersion(request.model.id)
