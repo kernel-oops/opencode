@@ -477,10 +477,10 @@ const layer = Layer.effect(
           }
         }
         const denied = input.action === "new_session" || input.resources.some((resource) =>
-          layers(resource).some((rules) => evaluate(input.action, resource, rules).effect === "deny"),
+          layers(resource).some((rules) => ruleEffect(input.action, resource, rules) === "deny"),
         )
         ceilingAsk = input.resources.some((resource) =>
-          layers(resource).some((rules) => evaluate(input.action, resource, rules).effect === "ask"),
+          layers(resource).some((rules) => ruleEffect(input.action, resource, rules) === "ask"),
         )
         return {
           denied,

@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { AI, LanguageModel } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { Api, RequestExecutor } from "@opencode/ai/internal"
 import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { Generate } from "@opencode/core/generate"
 import { ModelResolver } from "@opencode/core/model-resolver"
@@ -135,7 +135,7 @@ for (const transport of ["http", "websocket", "anthropic"] as const) {
               api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1", options: { http: { headers: { "x-route": "retained" } } } }),
               options: { native: { reasoningEffort: "low" } },
             })
-      const defaults = JSON.stringify(model.options)
+      const defaults = JSON.stringify([Api.record(model.api).options, model.options])
       const resolution = Layer.mock(ModelResolver.Service, {
         resolve: () =>
           Effect.succeed({
@@ -173,7 +173,7 @@ for (const transport of ["http", "websocket", "anthropic"] as const) {
           ])
         }
       }
-      expect(JSON.stringify(model.options)).toBe(defaults)
+      expect(JSON.stringify([Api.record(model.api).options, model.options])).toBe(defaults)
     }),
   )
 }

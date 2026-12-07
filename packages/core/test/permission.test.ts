@@ -72,7 +72,7 @@ const it = testEffect(
     configTest,
   ),
 )
-const ceilingIt = testEffect(
+const ceilingLayer = (extra: LayerNode.Replacements = []) =>
   Layer.merge(AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -117,8 +117,17 @@ const ceilingIt = testEffect(
         ).pipe(Layer.provide(tempLocationLayer)),
       ),
       Config.node.replace(configTest),
+      ...extra,
     ],
-  ), configTest),
+  ), configTest)
+const ceilingIt = testEffect(ceilingLayer())
+// A paired macOS machine "mac": its paths compare case-insensitively on this (case-sensitive) server.
+const macCeilingIt = testEffect(
+  ceilingLayer([
+    Machines.node.replace(
+      Layer.mock(Machines.Service, { caseInsensitive: (id) => (id === "mac" ? true : undefined) }),
+    ),
+  ]),
 )
 
 const delegated = Effect.gen(function* () {
@@ -213,6 +222,28 @@ describe("immutable delegated permission ceilings", () => {
       expect(blocked.message).toBe("Permission denied: shell (delegated agent rules: shell echo hello denied by rule shell *)")
       const launch = yield* service.assert(assertion({ action: "new_session" })).pipe(Effect.flip)
       expect(launch.message).toBe("Permission denied: new_session (delegated sessions cannot create new sessions)")
+    }),
+  )
+  macCeilingIt.effect("a delegated deny ceiling follows a paired machine's case-insensitivity", () =>
+    Effect.gen(function* () {
+      const { db } = yield* delegated
+      yield* db
+        .update(SessionDelegation.Table)
+        .set({
+          agent_rules: [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "read", resource: "mac:/Users/x/.ssh/*", effect: "deny" },
+          ],
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const service = yield* Permission.Service
+      const blocked = yield* service
+        .assert(assertion({ action: "read", resources: ["mac:/Users/x/.SSH/id_rsa"] }))
+        .pipe(Effect.flip)
+      expect(blocked.message).toBe(
+        "Permission denied: read (delegated agent rules: read mac:/Users/x/.SSH/id_rsa denied by rule read mac:/Users/x/.ssh/*)",
+      )
     }),
   )
   for (const pass of ["target", "source"] as const) {
