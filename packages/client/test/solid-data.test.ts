@@ -2842,6 +2842,9 @@ test("an aborted permission reply cancels its HTTP request and leaves the reques
   } finally {
     setup.dispose()
     await server.stop(true)
+  }
+})
+
 test("a text or reasoning part already open when its message was read waits for its full text", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const api = OpenCode.make({

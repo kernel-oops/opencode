@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, Message, ToolCallPart, ToolResultPart } from "../src/effect.js"
-import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
+import { ai, LanguageModel, Message, TextPart, ToolCallPart, ToolResultPart } from "../src/effect.js"
+import { AnthropicMessages } from "../src/internal/protocols.js"
 import { compileRequest } from "../src/route/client.js"
 
 const compile = (content: Message["content"]) => Effect.runPromise(compileRequest(ai.request({
-  model: AnthropicMessages.route.model({ id: "fixture" }),
+  model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
   messages: [Message.assistant(content)], cache: "none", toolChoice: "none",
 })))
 const compileHistory = (messages: readonly Message[]) => Effect.runPromise(compileRequest(ai.request({
-  model: AnthropicMessages.route.model({ id: "fixture" }), messages, cache: "none", toolChoice: "none",
+  model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }), messages, cache: "none", toolChoice: "none",
 })))
 const pair = (name: string, id: string, error = false) => [
   ToolCallPart.make({ name, id, input: { inert: id }, providerExecuted: true, providerMetadata: { anthropic: {} } }),
@@ -27,7 +27,7 @@ test("mixed executed textual history keeps IDs, names, inputs, errors, text and 
   const nativeParts = ["web_search", "code_execution", "web_fetch"].flatMap(native)
   const before = (await compile(nativeParts)).body.messages[0]!.content
   const legacy = names.flatMap((name, index) => pair(name, `legacy_${index}`, index === 2))
-  const body = (await compile([Message.text("Before"), ...nativeParts, ...legacy, Message.text("After")])).body
+  const body = (await compile([TextPart.make("Before"), ...nativeParts, ...legacy, TextPart.make("After")])).body
   expect(body.messages.map((message) => message.role)).toEqual(["assistant", "user", "assistant", "user", "assistant", "user", "assistant", "user", "assistant"])
   expect(JSON.stringify(body.messages[0]!.content.slice(1, 7))).toBe(JSON.stringify(before))
   names.forEach((name, index) => {
@@ -50,7 +50,7 @@ test("text block results use ordinary lowering without changing text", async () 
 test("unsupported, incomplete and ambiguous executed histories fail locally", async () => {
   const [call, result] = pair("Bash", "x")
   const cases: Message["content"][] = [
-    [call!], [result!], [result!, call!], [call!, Message.text("separated"), result!],
+    [call!], [result!], [result!, call!], [call!, TextPart.make("separated"), result!],
     [call!, result!, call!, result!],
     [call!, { ...result!, id: "other" }],
     [call!, { ...result!, name: "ToolSearch" }],
@@ -90,9 +90,9 @@ test("mixed ordinary calls cannot be stranded by compatibility splits", async ()
   const ordinaryCall = ToolCallPart.make({ id: "local", name: "local", input: {} })
   const ordinaryResult = ToolResultPart.make({ id: "local", name: "local", result: "Local result" })
   for (const content of [
-    [ordinaryCall, ...pair("Bash", "hosted"), Message.text("suffix")],
+    [ordinaryCall, ...pair("Bash", "hosted"), TextPart.make("suffix")],
     [ordinaryCall, ...pair("Bash", "hosted"), ...pair("ToolSearch", "hosted2")],
-    [...pair("Bash", "hosted"), ordinaryCall, ...pair("ToolSearch", "hosted2"), Message.text("suffix")],
+    [...pair("Bash", "hosted"), ordinaryCall, ...pair("ToolSearch", "hosted2"), TextPart.make("suffix")],
   ]) await expect(compileHistory([Message.assistant(content), Message.tool(ordinaryResult)])).rejects.toThrow("cannot split an ordinary tool call")
   // Complete ordinary turns before or after the compatibility pair remain valid.
   for (const messages of [

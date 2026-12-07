@@ -2,8 +2,8 @@ import { expect } from "bun:test"
 import { createServer } from "node:http"
 import { Deferred, Effect, Fiber, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { ai, LLMClient } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import { ai, Message } from "../src/effect.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { testEffect } from "./lib/effect.js"
 import { runtimeLayer } from "./lib/http.js"
 
@@ -31,13 +31,15 @@ testEffect(runtimeLayer(FetchHttpClient.layer)).live("cancelling HTTP model cons
     )
     const address = server.address()
     if (!address || typeof address === "string") throw new Error("HTTP fixture has no address")
-    const model = OpenAI.configure({ apiKey: "fixture", baseURL: `http://127.0.0.1:${address.port}/v1` }).chat("fixture")
-    const first = yield* LLMClient.stream(ai.request({ model, prompt: "Original" })).pipe(Stream.runDrain, Effect.forkChild)
+    const model = OpenAI.openai({ apiKey: "fixture", baseURL: `http://127.0.0.1:${address.port}/v1` }).model("fixture", {
+      api: "chat-completions",
+    })
+    const first = yield* ai.stream({ model, prompt: "Original" }).pipe(Stream.runDrain, Effect.forkChild)
     yield* Deferred.await(received)
     yield* Fiber.interrupt(first)
     yield* Deferred.await(cancelled)
-    const fresh = yield* LLMClient.generate(ai.request({ model, prompt: "Correction" }))
-    expect(fresh.text).toBe("Fresh")
+    const fresh = yield* ai.generate({ model, prompt: "Correction" })
+    expect(Message.text(fresh.message)).toBe("Fresh")
     expect(requests).toBe(2)
   }),
 )

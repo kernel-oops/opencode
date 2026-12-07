@@ -1445,7 +1445,9 @@ describe("Automation", () => {
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
 
       yield* TestClock.adjust("20 seconds")
-      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      // Fork: the fork's prompt delivery can take more scheduler turns than upstream's five; wait boundedly.
+      for (let turn = 0; turn < 500 && (yield* automations.get(automation.id))?.runCount !== 1; turn++)
+        yield* Effect.yieldNow
       yield* Fiber.interrupt(runner)
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
     }),

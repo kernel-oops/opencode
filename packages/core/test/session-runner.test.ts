@@ -901,7 +901,7 @@ for (const encrypted of [false, true])
     s.currentModel = LanguageModel.make({
       id: "gpt-6.1-sol",
       provider: "openai",
-      api: OpenAIResponses.api.with({ baseURL: "https://fixture.invalid/v1" }),
+      api: OpenAIResponses.api.with({ baseURL: "https://fixture.invalid/v1", metadataKey: "openai" }),
     })
     yield* s.session.setContextBudget({ sessionID, contextBudget: { target: 400_000, maximum: 480_000 } })
     const bodies: string[] = []
@@ -1064,7 +1064,7 @@ for (const late of [false, true])
     s.currentModel = LanguageModel.make({
       id: "gpt-6.1-sol",
       provider: "openai",
-      api: OpenAIResponses.api.with({ baseURL: "https://fixture.invalid/v1" }),
+      api: OpenAIResponses.api.with({ baseURL: "https://fixture.invalid/v1", metadataKey: "openai" }),
     })
     s.transport = "websocket"
     if (!late) yield* s.session.setContextBudget({ sessionID, contextBudget: policy })

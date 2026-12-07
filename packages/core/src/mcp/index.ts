@@ -761,6 +761,8 @@ export const layer = (options?: Options) =>
           : { _tag: "Failed", error: failure.error, retained, retry }
 
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
+        // Fork: a shut-down Location never resets a server to pending or starts it again.
+        if (closed) return
         advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
         yield* entry.connection.stop
         yield* start(entry)
@@ -769,6 +771,7 @@ export const layer = (options?: Options) =>
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
       // needs_auth; swap directly to a listing saved for the new credential (or none) in one step.
       const switchCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        if (closed) return
         yield* entry.connection.stop
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
