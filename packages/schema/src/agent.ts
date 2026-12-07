@@ -55,8 +55,6 @@ export const Info = Schema.Struct({
           permissions: [
             { action: "*", resource: "*", effect: "allow" },
             { action: "new_session", resource: "*", effect: "ask" },
-            // A skill with a version, such as one from an MCP server, is approved per version.
-            { action: "skill", resource: "*@sha256:*", effect: "ask" },
             { action: "read", resource: "*.env", effect: "ask" },
             { action: "read", resource: "*.env.*", effect: "ask" },
             { action: "read", resource: "*.env.example", effect: "allow" },

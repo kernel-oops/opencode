@@ -4,10 +4,10 @@ import {
   ai,
   AssistantMessage,
   type ContentPart,
-  GENERATION_KEYS,
+  GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
-  type LLM,
+  type LLMRequestInput,
   type LLMRequest,
   type Media,
   type MediaPart,
@@ -16,8 +16,9 @@ import {
   ToolMessage,
   type ToolResultPart,
   UserMessage,
+  TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -96,7 +97,7 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionRequestMessage>
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -125,7 +126,7 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
   return {
     providerMetadataKey,
     system: [
@@ -191,7 +192,7 @@ const replaceMedia = (
 ) => {
   const media = (part: MediaPart) => {
     const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
-    return text === undefined ? part : Message.text(text)
+    return text === undefined ? part : TextPart.make(text)
   }
   const toolResult = (part: ToolResultPart) => {
     if (part.result.type !== "content") return part
@@ -235,9 +236,9 @@ const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<Con
  */
 /**
  * Process-local identity of everything a prepared request was bound to: the resolved model (catalogue
- * ref, limits, capabilities, route endpoint, defaults and settings), the agent policy and the tool
+ * ref, limits, capabilities, API host, defaults and settings), the agent policy and the tool
  * snapshot. Values are compared only as a digest within this process and never persisted or logged.
- * The route transport is compared by reference because it is code, not data.
+ * The API transport is compared by reference because it is code, not data.
  */
 export interface Binding {
   readonly digest: string
@@ -270,7 +271,8 @@ export const binding = (input: {
   readonly tools: Tool.Snapshot
 }): Binding => {
   const { model: language, ...resolved } = input.model
-  const { route, ...model } = language
+  const { api, ...model } = language
+  const record = Api.record(api)
   return {
     digest: Hash.sha256(
       JSON.stringify(
@@ -280,13 +282,13 @@ export const binding = (input: {
             policy: input.agent.info,
             resolved,
             model,
-            // Route data only; its body codec and transport are code.
-            route: {
-              id: route.id,
-              provider: route.provider,
-              providerMetadataKey: route.providerMetadataKey,
-              protocol: route.protocol,
-              endpoint: route.endpoint,
+            // API host data only; its codec and transport are code.
+            api: {
+              name: record.name,
+              baseURL: record.baseURL,
+              query: record.query,
+              metadataKey: record.metadataKey,
+              path: record.path,
             },
             tools: input.tools.definitions,
             catalog: input.tools.codeModeCatalog,
@@ -295,7 +297,7 @@ export const binding = (input: {
         ),
       ),
     ),
-    transport: route.transport,
+    transport: record.transport,
   }
 }
 
@@ -401,23 +403,28 @@ export const layer = Layer.effect(
         }),
       )
       const entries = Object.entries(shaped.options)
-      const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
-      const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
+      const generation = Object.fromEntries(
+        entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
+      ) as GenerationOptionsFields
+      const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
-        headers: {
-          "x-opencode-session-id": session.id,
-          ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
-          "x-session-affinity": affinity,
-          "X-Session-Id": affinity,
-          ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
-          "User-Agent": App.useragent(app),
-          "x-opencode-project": session.projectID,
-          "x-opencode-session": affinity,
-          "x-opencode-client": app.name,
+        http: {
+          headers: {
+            "x-opencode-session-id": session.id,
+            ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
+            "x-session-affinity": affinity,
+            "X-Session-Id": affinity,
+            ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
+            "User-Agent": App.useragent(app),
+            "x-opencode-project": session.projectID,
+            "x-opencode-session": affinity,
+            "x-opencode-client": app.name,
+          },
         },
-        promptCacheKey: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
+        // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
+        affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
         // Strip the stored metadata hooks could read, so it never reaches the provider.
@@ -434,27 +441,26 @@ export const layer = Layer.effect(
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,
-        providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
+        native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const baseURL = base.model.route.endpoint.baseURL
+      const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,
-        headers: { ...base.headers },
-        cacheKey: base.promptCacheKey,
+        headers: { ...base.http?.headers },
+        cacheKey: base.affinity,
       })
-      if (modelHook.cacheKey !== base.promptCacheKey && modelHook.cacheKey !== undefined && (typeof modelHook.cacheKey !== "string" || modelHook.cacheKey.length === 0 || Array.from(modelHook.cacheKey).length > 64))
+      if (modelHook.cacheKey !== base.affinity && modelHook.cacheKey !== undefined && (typeof modelHook.cacheKey !== "string" || modelHook.cacheKey.length === 0 || Array.from(modelHook.cacheKey).length > 64))
         return yield* Effect.die(new Error("model.request cacheKey must be undefined or a non-empty string of at most 64 characters"))
-      const route =
-        modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-          ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
-          : base.model.route
       const request: LLMRequest = {
         ...base,
-        promptCacheKey: modelHook.cacheKey,
-        model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
-        headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
+        affinity: modelHook.cacheKey,
+        model:
+          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+            ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
+            : base.model,
+        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       let sending = request
       const admit = (candidate: LLMRequest, outbound?: string | (() => Effect.Effect<string, unknown>)) =>
@@ -529,31 +535,32 @@ export const layer = Layer.effect(
             return yield* handler(req)
           }
           const request = yield* HttpClientRequest.toWeb(req)
-          const before = yield* hooks.trigger("session", "http.request", {
-            ...scope,
-            request,
-          })
-          // Unchanged hooks retain the original body instead of keeping a second full media copy.
-          const sent = before.request === request
-            ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
-            : before.request.body
-              ? HttpClientRequest.bodyUint8Array(
-                  HttpClientRequest.fromWeb(before.request),
-                  new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
-                  before.request.headers.get("content-type") ?? undefined,
-                )
-              : HttpClientRequest.fromWeb(before.request)
+          const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
+          const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
+            hooks
+              .trigger("session", "http.response", { ...scope, request: before.request, response })
+              .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
+          // A hook that answered the request itself sends nothing to the provider, so there is nothing to admit.
+          if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
+          // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
+          // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
+          const sent =
+            before.request === request
+              ? HttpClientRequest.setBody(HttpClientRequest.fromWeb(request), req.body)
+              : before.request.body
+                ? HttpClientRequest.bodyUint8Array(
+                    HttpClientRequest.fromWeb(before.request),
+                    new Uint8Array(yield* Effect.promise(() => before.request.clone().arrayBuffer())),
+                    before.request.headers.get("content-type") ?? undefined,
+                  )
+                : HttpClientRequest.fromWeb(before.request)
           yield* admit(sending, () => Effect.tryPromise(() => before.request.clone().text()))
           const res = yield* handler(sent)
-          const after = yield* hooks.trigger("session", "http.response", {
-            ...scope,
-            request: before.request,
-            response: new Response(
-              [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
-              { status: res.status, headers: res.headers },
-            ),
-          })
-          return HttpClientResponse.fromWeb(sent, after.response)
+          const response = new Response(
+            [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
+            { status: res.status, headers: res.headers },
+          )
+          return yield* reply(sent, response)
         })
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
       // which transport actually carries the request, so both hook families are always offered.

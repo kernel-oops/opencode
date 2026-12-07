@@ -118,6 +118,7 @@ export interface SessionHttpRequest {
   readonly model: Model.Ref
   readonly kind: SessionRequestKind
   request: Request
+  response?: Response
 }
 
 export interface SessionHttpResponse {
@@ -260,6 +261,7 @@ export type SessionDomain = Pick<
   | "update"
   | "move"
   | "context"
+  | "form"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
     /** Assistant notes inherit session agent/model and never start a turn. Add only at an idle boundary, not during model output. Core control metadata is stripped. */

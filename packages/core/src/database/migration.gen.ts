@@ -69,6 +69,11 @@ import m66 from "./migration/20261116213417_automation_active_index.js"
 import m67 from "./migration/20261119211416_machine.js"
 import m68 from "./migration/20261120004954_machine-key.js"
 import m69 from "./migration/20261123115523_space.js"
+import m70 from "./migration/20261130201611_blob_catalog.js"
+import m71 from "./migration/20261201211559_inbox_wake_on_restart.js"
+import m72 from "./migration/20261202041631_blob_hash.js"
+import m73 from "./migration/20261202051500_blob_hash_cleanup.js"
+import m74 from "./migration/20261203211648_session_parent_time_updated.js"
 
 export const migrations = [
   m00,
@@ -141,4 +146,9 @@ export const migrations = [
   m67,
   m68,
   m69,
+  m70,
+  m71,
+  m72,
+  m73,
+  m74,
 ] satisfies DatabaseMigration.Migration[]

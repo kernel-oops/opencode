@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
-import { LanguageModel, LLMClient, LLMEvent } from "@opencode/ai/effect"
+import { AI, LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
-import { TestLLM } from "../../ai/src/testing"
+import { TestAI, TestLLM } from "../../ai/src/testing"
 import { Bus } from "@opencode/core/bus"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
@@ -23,13 +23,13 @@ it.live("HTTP admit-only steering preserves an active generation and delivers at
   const paused = yield* Deferred.make<void>()
   const cancelled = yield* Deferred.make<void>()
   const release = yield* Deferred.make<void>()
-  const model = SessionRunnerModel.resolved(LanguageModel.make({ id: "fixture", provider: "test", route: OpenAIChat.route }), {
+  const model = SessionRunnerModel.resolved(LanguageModel.make({ id: "fixture", provider: "test", api: OpenAIChat.api }), {
     capabilities: { tools: true, input: ["text"], output: ["text"] }, cost: [], limit: { context: 200_000, output: 8_192 },
   })
   const replacements = [
     Global.node.replace(tempGlobalLayer),
     Bus.node.replace(Bus.configured({ persist: true })),
-    llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+    aiClient.replace(Layer.succeed(AI.Service, TestAI.make(llm))),
     SessionRunnerModel.node.replace(Layer.succeed(SessionRunnerModel.Service, { select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })), resolve: () => Effect.succeed(model) })),
     SessionTitle.node.replace(Layer.succeed(SessionTitle.Service, { generate: () => Effect.void })),
   ]
@@ -46,7 +46,7 @@ it.live("HTTP admit-only steering preserves an active generation and delivers at
     const created = yield* request("/api/session", { location: { directory: directory.path } })
     const sessionID = Session.ID.make(created.data.id)
     yield* llm.push(
-      Stream.concat(Stream.fromIterable([LLMEvent.stepStart({ index: 0 }), LLMEvent.textStart({ id: "partial" }), LLMEvent.textDelta({ id: "partial", text: "Old direction" })]),
+      Stream.concat(Stream.fromIterable([StreamEvent.stepStart({ index: 0 }), StreamEvent.textStart({ id: "partial" }), StreamEvent.textDelta({ id: "partial", text: "Old direction" })]),
         Stream.fromEffect(Deferred.succeed(paused, undefined)).pipe(Stream.flatMap(() => Stream.fromEffect(Deferred.await(release))), Stream.flatMap(() => Stream.fromIterable(TestLLM.stop()))))
         .pipe(Stream.ensuring(Deferred.succeed(cancelled, undefined))),
       TestLLM.text("Corrected", "corrected"),

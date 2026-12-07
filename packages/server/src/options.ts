@@ -57,7 +57,7 @@ export const AppOptions = Schema.Struct({
 export type AppOptions = typeof AppOptions.Type
 
 /** The HTTP listener in front of the application: where it binds, who may call it, and which origins it trusts. */
-export const HttpListenerOptions = Schema.Struct({
+const HttpListenerOptions = Schema.Struct({
   hostname: Schema.optional(Schema.String),
   port: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(65_535))),
   password: Schema.optional(Schema.String),
@@ -65,7 +65,6 @@ export const HttpListenerOptions = Schema.Struct({
   unauthenticated: Schema.optional(Schema.Boolean),
   cors: Schema.optional(Schema.Array(Schema.String)),
 })
-export type HttpListenerOptions = typeof HttpListenerOptions.Type
 
 export const ServerOptions = Schema.Struct({
   ...AppOptions.fields,

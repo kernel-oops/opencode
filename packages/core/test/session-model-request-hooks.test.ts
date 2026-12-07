@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
-import { ToolDefinition } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
-import { Message } from "@opencode/ai/effect"
+import { LanguageModel, Message, ToolDefinition } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/core/session"
@@ -31,11 +30,18 @@ const session = Session.Info.make({
   time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
   location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
 })
-const model = SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "gpt-5.5", provider: "test" }), {
-  capabilities: { tools: true, input: ["text"], output: ["text"] },
-  cost: [],
-  limit: { context: 200_000, output: 32_000 },
-})
+const model = SessionRunnerModel.resolved(
+  LanguageModel.make({
+    id: "gpt-5.5",
+    provider: "test",
+    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+  }),
+  {
+    capabilities: { tools: true, input: ["text"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 32_000 },
+  },
+)
 const transport = SessionModelTransport.Service.of({
   bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
   close: () => Effect.void,
@@ -51,7 +57,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
         const long = Session.Info.make({ ...session, id: Session.ID.make(`ses_${"legacy_".repeat(10)}`) })
         const prepared = yield* requests[kind]({ session: long, agent: Agent.ID.make("build"), model, system: [], messages: [] })
-        expect(prepared.request.promptCacheKey).toBe(long.id)
+        expect(prepared.request.affinity).toBe(long.id)
       }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
     )
   for (const kind of KINDS)
@@ -65,7 +71,7 @@ describe("SessionModelRequest HTTP hooks", () => {
           }))
           const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
           const prepared = yield* requests[kind]({ session, agent: Agent.ID.make("build"), model, system: [], messages: [] })
-          expect(prepared.request.promptCacheKey).toBe(cacheKey)
+          expect(prepared.request.affinity).toBe(cacheKey)
         }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
       )
 
@@ -334,6 +340,44 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
+  it.effect("answers a request with a response an http.request hook supplies, without sending it", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const seen: string[] = []
+      yield* hooks.register("session", "http.request", (event) =>
+        Effect.sync(() => {
+          seen.push(`request:${"response" in event}`)
+          event.response = Response.json({ error: { message: "answered by plugin" } }, { status: 403 })
+        }),
+      )
+      yield* hooks.register("session", "http.response", (event) =>
+        Effect.sync(() => void seen.push(`response:${event.response.status}`)),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: [],
+      })
+      const http = prepared.options.http
+      if (!http) throw new Error("Expected HTTP middleware")
+      let sent = 0
+      const response = yield* http(HttpClientRequest.post("https://example.test/v1/chat/completions"), (request) =>
+        Effect.sync(() => {
+          sent += 1
+          return HttpClientResponse.fromWeb(request, new Response("{}", { status: 200 }))
+        }),
+      )
+
+      expect(sent).toBe(0)
+      expect(response.status).toBe(403)
+      expect(yield* response.json).toEqual({ error: { message: "answered by plugin" } })
+      expect(seen).toEqual(["request:true", "response:403"])
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("keeps hook edits to a tool schema out of later requests", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
@@ -417,12 +461,19 @@ describe("SessionModelRequest HTTP hooks", () => {
       const prepared = yield* requests.primary({
         session,
         agent: Agent.ID.make("build"),
-        model: SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "gpt-5.5", provider: "test" }), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 32_000 },
-          transport: "websocket",
-        }),
+        model: SessionRunnerModel.resolved(
+          LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+            transport: "websocket",
+          },
+        ),
         system: [],
         messages: [],
         webSocket: "session",

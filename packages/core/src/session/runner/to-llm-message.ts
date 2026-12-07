@@ -7,7 +7,7 @@ import {
   type AssistantMessage,
   type MediaPart,
   type ProviderMetadata,
-  type TextPart,
+  TextPart,
 } from "@opencode/ai/effect"
 import type { Model } from "@opencode/schema/model"
 import { Option, Schema } from "effect"
@@ -67,7 +67,7 @@ const attachmentContent = (file: FileAttachment): Array<TextPart | MediaPart> =>
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
   if (imageMimes.has(file.mime) || file.mime === "application/pdf") {
     const location = attachmentLocation(file)
-    return [...(location === undefined ? [] : [Message.text(`Attached file: ${location}`)]), media(file)]
+    return [...(location === undefined ? [] : [TextPart.make(`Attached file: ${location}`)]), media(file)]
   }
   return []
 }
@@ -216,7 +216,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, provider
       (sameModel && (item.executed === true || message.interruption !== undefined) && item.state.status === "completed") ||
       (sameModel && (item.executed === true || (message.interruption !== undefined && item.time.ran !== undefined)) && item.state.status === "error" && item.state.error.type !== "tool.superseded" && item.state.error.type !== "tool.outcome-unknown")
     if (message.interruption && item.executed === true && item.state.status === "error" && item.state.error.type === "tool.outcome-unknown")
-      return [Message.text(`The provider-hosted tool ${item.name} (${item.id}) did not report its result before generation was superseded. Its external outcome is unknown; do not assume it did not run or automatically repeat it.`)]
+      return [TextPart.make(`The provider-hosted tool ${item.name} (${item.id}) did not report its result before generation was superseded. Its external outcome is unknown; do not assume it did not run or automatically repeat it.`)]
     // Incomplete arguments are display history, not a generated executable call.
     if (message.interruption && item.time.ran === undefined) return []
     const call = toolCall(
@@ -282,8 +282,8 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
       ]
     case "user":
       const content = [
-        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [Message.text(skill.text)])),
-        ...(message.text === "" ? [] : [Message.text(message.text)]),
+        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
+        ...(message.text === "" ? [] : [TextPart.make(message.text)]),
         ...userAttachmentContent(message.files ?? []),
       ]
       if (content.length === 0) return []

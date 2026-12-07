@@ -8,22 +8,18 @@ import {
   HttpContext,
   InvalidProviderOutputError,
   InvalidRequestError,
+  LanguageModel,
   TransportError,
-  isRetryable,
 } from "../src/effect.js"
-import {
-  LLMClient,
-  RequestExecutor,
-  WebSocketTransport,
-  type HttpMiddleware,
-  type WebSocketChannelExecutor,
-} from "../src/route.js"
-import { route } from "../src/protocols/openai-chat.js"
-import { configure } from "../src/providers/openai.js"
+import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
+import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
+import { openai } from "../src/providers/openai.js"
 import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStream } from "./lib/http.js"
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { generateResponse } from "./lib/response.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -54,7 +50,7 @@ describe("RequestExecutor", () => {
       })
       const error = yield* executor.execute(request, () => blocked).pipe(Effect.flip)
       expect(error).toBe(blocked)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }).pipe(Effect.provide(dynamicResponse(() => Effect.die("must not dispatch")))),
   )
   it.effect("preserves externally captured HTTP errors without inventing response context", () =>
@@ -230,7 +226,7 @@ describe("RequestExecutor", () => {
       expect(error.reason.cause).toBeInstanceOf(TypeError)
       expect(error.reason.http).toMatchObject({ status: 200 })
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: "ECONNRESET" })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(
       Effect.provide(
         truncatedStream(
@@ -249,7 +245,7 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read", code: undefined })
-      expect(isRetryable(error)).toBeTrue()
+      expect(error.isRetryable).toBeTrue()
     }).pipe(Effect.provide(truncatedStream(['data: {"type":"ping"}\n\n'], new DOMException("aborted", "AbortError")))),
   )
 
@@ -807,25 +803,31 @@ describe("RequestExecutor", () => {
   it.effect("does not re-execute after a successful response reaches stream parsing", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const model = route.with({ endpoint: { baseURL: "https://api.openai.test/v1" } }).model({ id: "gpt-4o-mini" })
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Ref.update(attempts, (value) => value + 1).pipe(
-              Effect.as(
-                input.respond(
-                  sseRaw(
-                    `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
-                    "data: not-json",
+      const model = LanguageModel.make({
+        id: "gpt-4o-mini",
+        provider: "openai",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1", metadataKey: "openai" }),
+      })
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Say hello." }))
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Ref.update(attempts, (value) => value + 1).pipe(
+                Effect.as(
+                  input.respond(
+                    sseRaw(
+                      `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}`,
+                      "data: not-json",
+                    ),
+                    { headers: { "content-type": "text/event-stream" } },
                   ),
-                  { headers: { "content-type": "text/event-stream" } },
                 ),
               ),
             ),
           ),
-        ),
-        Effect.flip,
-      )
+          Effect.flip,
+        )
 
       expectAIError(error)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
@@ -838,7 +840,7 @@ describe("RequestExecutor", () => {
 })
 
 describe("WebSocket channel execution", () => {
-  const model = configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini")
+  const model = openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
   const request = ai.request({ model, prompt: "Say hello." })
   const frames = [
     JSON.stringify({ type: "response.output_item.added", item: { type: "message", id: "msg_1" } }),
@@ -930,7 +932,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_error",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -982,7 +983,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_closed",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -1016,7 +1016,6 @@ describe("WebSocket channel execution", () => {
       const received = yield* Effect.scoped(
         Effect.gen(function* () {
           const execution = yield* webSocket.execute({
-            id: "exchange_1",
             connect: { url: "wss://api.openai.test/v1/responses", headers: Headers.empty },
             fallback: () => Stream.empty,
             driver: {
@@ -1067,7 +1066,7 @@ describe("WebSocket channel execution", () => {
 
   it.effect("uses HTTP when no per-call WebSocket executor is provided", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
 
       expect(response.text).toBe("Hi")
     }),
@@ -1081,7 +1080,7 @@ describe("WebSocket channel execution", () => {
       const original = new AdmissionError({
         reason: new InvalidRequestError({ message: "Local request admission stopped before send", parameter: "admission" }),
       })
-      const error = yield* LLMClient.generate(request, {
+      const error = yield* ai.generate(request, {
         webSocket: {
           execute: () => Effect.succeed({ frames: Stream.unwrap(Effect.fail(original)), complete: Effect.void }),
         },
@@ -1089,7 +1088,7 @@ describe("WebSocket channel execution", () => {
 
       expect(error).toBe(original)
       expect(error).toBeInstanceOf(AdmissionError)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }),
   )
 
@@ -1104,23 +1103,20 @@ describe("WebSocket channel execution", () => {
           }),
       })
 
-      const response = yield* LLMClient.generate(request, {
+      const response = yield* generateResponse(request, {
         webSocket: executor(Stream.fromArray(frames)),
       }).pipe(Effect.provide(fixedResponse("")))
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
-        Effect.provide(fixedResponse("")),
-        Effect.flip,
-      )
+      yield* ai
+        .generate(request, { webSocket: executor(Stream.make("not-json")) })
+        .pipe(Effect.provide(fixedResponse("")), Effect.flip)
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
-        Stream.take(1),
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-      )
+      yield* ai
+        .stream(request, { webSocket: executor(Stream.fromArray(frames)) })
+        .pipe(Stream.take(1), Stream.runDrain, Effect.provide(fixedResponse("")))
       expect(yield* Ref.get(commits)).toBe(1)
     }),
   )
@@ -1140,11 +1136,9 @@ describe("WebSocket channel execution", () => {
             complete: Ref.update(commits, (value) => value + 1),
           }),
       }
-      const fiber = yield* LLMClient.stream(request, { webSocket: executor }).pipe(
-        Stream.runDrain,
-        Effect.provide(fixedResponse("")),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* ai
+        .stream(request, { webSocket: executor })
+        .pipe(Stream.runDrain, Effect.provide(fixedResponse("")), Effect.forkChild({ startImmediately: true }))
 
       yield* Deferred.await(started)
       yield* Fiber.interrupt(fiber)

@@ -255,6 +255,8 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
   function consider(permission: PermissionRequest, signal: AbortSignal) {
     // A model-review (review_once) request always needs the user, even under auto-approve.
     if (permission.review) return
+    if (permission.metadata?.required === true) return
+
     if (covers(undefined) || input.data.session.get(permission.sessionID)) return approve(permission)
     void input.sdk.api.session
       .get({ sessionID: permission.sessionID }, { signal })
@@ -265,7 +267,7 @@ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data
   }
 
   function approve(permission: PermissionRequest, projectID = input.data.session.get(permission.sessionID)?.projectID) {
-    if (permission.review || !covers(projectID)) return
+    if (permission.review || permission.metadata?.required === true || !covers(projectID)) return
     dispatch(permission.id, { type: "approve", sessionID: permission.sessionID, projectID, runId: uuid() })
   }
 

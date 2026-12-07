@@ -10,6 +10,7 @@ import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { LocationServiceMap } from "@opencode/core/location-services"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Plugin } from "@opencode/core/plugin"
@@ -37,7 +38,7 @@ const instances = Layer.effect(
   Effect.gen(function* () {
     const global = yield* Global.Service
     const watcher = yield* Watcher.Test
-    const map = yield* LocationServiceMap.make((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
+    const map = yield* makeLocationServiceMap((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
       idleTimeToLive: Duration.infinity,
     })
     const bindings: LayerNode.Replacements = [

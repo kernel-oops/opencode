@@ -122,7 +122,7 @@ const measure = (
                 ? "Media or opaque provider context has no trustworthy local size"
                 : request.tools.some((tool) => unrepresentedTool(tool))
                   ? "Hosted tool expansion has no trustworthy local size"
-                  : request.providerOptions && opaque(request.providerOptions)
+                  : request.native && opaque(request.native)
                     ? "Provider options contain unrepresented context"
                     : wire !== undefined && (body === undefined || opaque(counting.body))
                       ? "Outbound body contains unknown or unrepresented context"

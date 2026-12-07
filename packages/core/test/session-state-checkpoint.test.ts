@@ -1,10 +1,11 @@
 import { expect } from "bun:test"
-import { LLMClient, LLMEvent, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { StreamEvent, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
+import { TestAI } from "@opencode/ai/testing"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import type { CheckpointBinding, State } from "@opencode/plugin/controller-state"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { EventSequenceTable, EventTable } from "@opencode/core/event/sql"
@@ -42,18 +43,18 @@ import { testEffect } from "./lib/effect"
  * one client: `stream` records it and `generate` dies. A checkpoint must leave it empty.
  */
 let requests: LLMRequest[] = []
-const client = Layer.mock(LLMClient.Service)({
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
     return Stream.make(
-      LLMEvent.textDelta({ id: "summary", text: "## Objective\n- model summary" }),
-      LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" }, usage: { inputTokens: 10, outputTokens: 5 } }),
-      LLMEvent.finish({ reason: { normalized: "stop" } }),
+      StreamEvent.textDelta({ id: "summary", text: "## Objective\n- model summary" }),
+      StreamEvent.stepFinish({ index: 0, reason: "stop", usage: { inputTokens: 10, outputTokens: 5 } }),
+      StreamEvent.finish({ reason: "stop" }),
     )
   },
   generate: () => Effect.die("A state checkpoint must not generate"),
 })
-const resolved = SessionRunnerModel.resolved(LanguageModel.make({ id: "summary-model", provider: "test", route: OpenAIChat.route }), {
+const resolved = SessionRunnerModel.resolved(LanguageModel.make({ id: "summary-model", provider: "test", api: OpenAIChat.api }), {
   capabilities: { tools: true, input: ["text"], output: ["text"] },
   cost: [],
   limit: { context: 200_000, output: 32_000 },
@@ -73,7 +74,7 @@ const it = testEffect(
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
-      llmClient.replace(client),
+      aiClient.replace(client),
       SessionRunnerModel.node.replace(Layer.mock(SessionRunnerModel.Service)({ resolve: () => Effect.succeed(resolved) })),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
     ],

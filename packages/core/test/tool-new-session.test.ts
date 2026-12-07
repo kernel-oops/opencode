@@ -30,6 +30,7 @@ import { SessionDelegation } from "@opencode/core/session/delegation"
 import { SessionClientModel } from "@opencode/core/session/client-model"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { Plugin } from "@opencode/core/plugin"
@@ -152,7 +153,7 @@ const nativeLocations = makeGlobalNode({
             }).pipe(Effect.orDie),
         }),
       )
-      return yield* LocationServiceMap.make(
+      return yield* makeLocationServiceMap(
         (_ref: Location.Ref) =>
           Layer.mergeAll(
             LayerNode.compile(LayerNode.group([PluginHooks.node, Image.node, Skill.node, Plugin.node]), {

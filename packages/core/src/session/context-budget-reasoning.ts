@@ -1,6 +1,7 @@
 export * as SessionBudgetReasoning from "./context-budget-reasoning.js"
 
 import { AssistantMessage, type LLMRequest } from "@opencode/ai/effect"
+import { Api } from "@opencode/ai/internal"
 import type { SessionMessage } from "./message.js"
 import type { SessionRunnerModel } from "./runner/model.js"
 import type { Schema } from "effect"
@@ -58,7 +59,7 @@ export const capture = (input: {
           responseID,
           itemID: part.native.itemId,
           ciphertext: part.native.reasoningEncryptedContent,
-          namespace: input.model.model.route.providerMetadataKey ?? input.model.model.provider,
+          namespace: Api.record(input.model.model.api).metadataKey ?? input.model.model.provider,
           generated: output + reasoning,
         },
       ]

@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
-import { AIError, LanguageModel, ai, LLMEvent, TransportError } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { AIError, LanguageModel, ai, StreamEvent, TransportError } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -41,7 +41,7 @@ const setup = Effect.gen(function* () {
   const assistantMessageID = SessionMessage.ID.create()
   yield* db.insert(ProjectTable).values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] }).run()
   yield* db.insert(SessionTable).values({ id: sessionID, project_id: Project.ID.global, slug: "steering", directory: "/project", version: "test" }).run()
-  const model = SessionRunnerModel.resolved(LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }), {
+  const model = SessionRunnerModel.resolved(LanguageModel.make({ id: "test-model", provider: "test", api: OpenAIChat.api }), {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     limit: { context: 100_000, output: 1_000 },
     cost: [],
@@ -63,6 +63,7 @@ const setup = Effect.gen(function* () {
     retry: () => Effect.succeed({ retry: false as const }),
     recoverContinuation: true,
     recoverOverflow: Effect.succeed(false),
+    recoverSignature: Effect.succeed(false),
   }
   // Part rows are on by default (upstream v2.4), so read the message with its session_part rows folded back in.
   const message = db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).get().pipe(
@@ -155,7 +156,7 @@ it.effect("steering leaves a blocked generation and its observed usage intact un
   const release = yield* Deferred.make<void>()
   const cancelled = yield* Deferred.make<void>()
   yield* s.llm.push(Stream.concat(
-    Stream.fromIterable(TestLLM.complete({ reason: { normalized: "stop" }, usage: { inputTokens: 10, nonCachedInputTokens: 10, outputTokens: 4 } })),
+    Stream.fromIterable(TestLLM.complete({ reason: "stop", usage: { inputTokens: 10, nonCachedInputTokens: 10, outputTokens: 4 } })),
     Stream.fromEffect(Deferred.succeed(paused, undefined)).pipe(Stream.flatMap(() => Stream.fromEffect(Deferred.await(release))), Stream.flatMap(() => Stream.empty)),
   ).pipe(Stream.ensuring(Deferred.succeed(cancelled, undefined))))
   const steps = yield* SessionStep.make
@@ -178,7 +179,7 @@ it.effect("steering cannot swallow a simultaneous provider failure", () => Effec
     publish: (event, data, metadata) => bus.publish(event, data, metadata).pipe(Effect.tap(() =>
       event.type === SessionEvent.Text.Ended.type ? s.correction().pipe(Effect.asVoid) : Effect.void)),
   }))
-  yield* s.llm.push(TestLLM.failAfter(failure, LLMEvent.textStart({ id: "partial" }), LLMEvent.textDelta({ id: "partial", text: "Partial" })))
+  yield* s.llm.push(TestLLM.failAfter(failure, StreamEvent.textStart({ id: "partial" }), StreamEvent.textDelta({ id: "partial", text: "Partial" })))
   const result = yield* steps.attempt(s.input).pipe(Effect.exit)
   expect(Exit.isFailure(result)).toBe(true)
   expect((yield* s.message)?.data).toMatchObject({ finish: "error", error: { message: "Provider failed" } })
@@ -209,7 +210,7 @@ it.effect("explicit interruption still cancels the model and owned tools after s
   const owned = yield* Deferred.make<void>()
   const toolCancelled = yield* Deferred.make<void>()
   const modelCancelled = yield* Deferred.make<void>()
-  yield* s.llm.push(TestLLM.hangAfter(LLMEvent.toolCall({ id: "owned", name: "test", input: {} })).pipe(Stream.ensuring(Deferred.succeed(modelCancelled, undefined))))
+  yield* s.llm.push(TestLLM.hangAfter(StreamEvent.toolCall({ id: "owned", name: "test", input: {} })).pipe(Stream.ensuring(Deferred.succeed(modelCancelled, undefined))))
   const steps = yield* SessionStep.make
   const run = yield* steps.attempt({ ...s.input, prepared: { ...s.input.prepared, executeTool: () =>
     Deferred.succeed(owned, undefined).pipe(Effect.andThen(Effect.never), Effect.onInterrupt(() => Deferred.succeed(toolCancelled, undefined))),

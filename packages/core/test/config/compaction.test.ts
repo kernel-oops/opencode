@@ -1,12 +1,12 @@
+import { TestAI } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
-import { LanguageModel, LLMClient, LLMEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
-import { ConfigCompactionPlugin } from "@opencode/core/config/plugin/compaction"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -18,6 +18,7 @@ import { Agent } from "@opencode/core/agent"
 import { Location } from "@opencode/core/location"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
@@ -29,7 +30,7 @@ import { host } from "../plugin/host"
 const model = LanguageModel.make({
   id: "test-model",
   provider: "test-provider",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const limit = { context: 100_000, output: 1_000 }
 const resolved = SessionRunnerModel.resolved(model, {
@@ -44,9 +45,9 @@ const it = testEffect(
     AppNodeBuilder.build(
       LayerNode.group([SessionCompaction.node, SessionModelRequest.node, Config.node, Flag.node, Bus.node]),
       [
-        llmClient.replace(
-          Layer.mock(LLMClient.Service)({
-            stream: () => Stream.make(LLMEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
+        aiClient.replace(
+          TestAI.layer({
+            stream: () => Stream.make(StreamEvent.textDelta({ id: "summary", text: "## Objective\n- summary" })),
           }),
         ),
         Config.node.replace(config),
@@ -55,7 +56,7 @@ const it = testEffect(
     ),
   ),
 )
-describe("ConfigCompactionPlugin.Plugin", () => {
+describe("ConfigObservers.compaction", () => {
   it.live("normalised global and named retention reaches the real consumer model lookup", () =>
     Effect.gen(function* () {
       const compaction = yield* SessionCompaction.Service
@@ -71,12 +72,12 @@ describe("ConfigCompactionPlugin.Plugin", () => {
       if (normalized.type !== "normalized") throw new Error("Native retention document rejected")
       expect(normalized.diagnostics).toEqual([])
       yield* config.setEntries([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)(normalized.encoded) })])
-      yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+      yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
       const messages = ["oldest-marker", "middle-marker", "latest-marker"].map((text) => SessionMessage.User.make({
         id: SessionMessage.ID.create(), type: "user", text: text + "x".repeat(76_000), time: { created: DateTime.makeUnsafe(0) },
       }))
       const recent = (provider: string, id: string, history = messages) => Effect.gen(function* () {
-        const selected = SessionRunnerModel.resolved(LanguageModel.make({ id, provider, route: OpenAIChat.route }), {
+        const selected = SessionRunnerModel.resolved(LanguageModel.make({ id, provider, api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }) }), {
           capabilities: { tools: true, input: ["text"], output: ["text"] }, cost: [], limit: { context: 1_000_000, output: 8192 },
         })
         const ended = yield* bus.subscribe(SessionEvent.Compaction.Ended).pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))
@@ -122,7 +123,7 @@ describe("ConfigCompactionPlugin.Plugin", () => {
           }),
         }),
       ])
-      yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+      yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
       const messages = ["old", "latest"].map((text) =>
         SessionMessage.User.make({
           id: SessionMessage.ID.create(),
@@ -181,7 +182,7 @@ describe("ConfigCompactionPlugin.Plugin", () => {
           }),
         }),
       ])
-      yield* ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
+      yield* ConfigObservers.compaction.effect(host({ event: { subscribe: () => bus.subscribe(Event.Updated) } }))
 
       expect(yield* due(nearInput)).toBe(false)
       const ended = yield* bus

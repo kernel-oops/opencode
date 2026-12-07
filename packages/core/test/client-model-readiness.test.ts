@@ -6,6 +6,7 @@ import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
@@ -69,7 +70,7 @@ it.effect("native selection waits for its location's real plugin activation befo
       }),
     )
     // Only these services are read from the cached location; both implementations are real, not always-ready mocks.
-    const locations = yield* LocationServiceMap.make((_ref: Location.Ref) =>
+    const locations = yield* makeLocationServiceMap((_ref: Location.Ref) =>
       Layer.succeedContext(context) as unknown as Layer.Layer<LocationServices>,
     )
     const selected = effortRef("wire", "alternate", "other")

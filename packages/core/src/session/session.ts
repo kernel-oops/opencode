@@ -8,12 +8,14 @@ import type { Permission } from "@opencode/schema/permission"
 import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
+import { CodeModeAgents } from "../codemode/agents.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { ShellResult } from "../shell/result.js"
 import type { Skill } from "../skill.js"
 import {
   BusyError,
+  ClosedError,
   CompactionConflictError,
   InboxConflictError,
   InvalidContextBudgetError,
@@ -63,6 +65,10 @@ export const make = Effect.fn("Session.make")(function* () {
     if (!session) return yield* new NotFoundError({ sessionID })
     return session
   })
+  const requireOpen = (session: SessionSchema.Info) =>
+    CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+      ? Effect.fail(new ClosedError({ sessionID: session.id }))
+      : Effect.void
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {
     const stored = yield* store.message(messageID)
     return stored?.sessionID === sessionID ? stored.message : undefined
@@ -226,6 +232,7 @@ export const make = Effect.fn("Session.make")(function* () {
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const session = yield* get(sessionID)
+          yield* requireOpen(session)
           const messageID = input.id ?? SessionMessage.ID.create()
           const admitted = yield* Effect.gen(function* () {
             const existing = yield* admission.reconcile({
@@ -266,6 +273,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { id?: SessionMessage.ID; command: string },
   ) {
     const session = yield* get(sessionID)
+    yield* requireOpen(session)
     // The server owns completion recording even if the submitting client disconnects.
     const running = yield* Effect.gen(function* () {
       const started = yield* SessionShell.start({ session, command: input.command }).pipe(
@@ -313,6 +321,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { messageID?: SessionMessage.ID; skill: Skill.ID; resume?: boolean },
   ) {
     const session = yield* get(sessionID)
+    yield* requireOpen(session)
     const skill = yield* SessionSkill.get({ session, skill: input.skill }).pipe(
       Effect.provideService(Instance.Service, instances),
     )
@@ -342,6 +351,7 @@ export const make = Effect.fn("Session.make")(function* () {
     },
   ) {
     const session = yield* get(sessionID)
+    yield* requireOpen(session)
     if (session.revert) yield* SessionRevert.commit(bus, session)
     const inputID = input.id ?? SessionMessage.ID.create()
     const admitted = yield* admission
@@ -363,7 +373,8 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* execution.awaitIdle(sessionID)
   })
   const resume = Effect.fn("Session.resume")(function* (sessionID: SessionSchema.ID) {
-    yield* get(sessionID)
+    const session = yield* get(sessionID)
+    yield* requireOpen(session)
     // An explicit resume releases an operator-maintenance idle hold; restart recovery resumes without this.
     yield* SessionStateCheckpoint.release(database.db, sessionID)
     yield* execution.resume(sessionID)

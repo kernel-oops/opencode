@@ -1,6 +1,6 @@
 export * as ModelRetry from "./model-retry.js"
 
-import { AIError, isRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 
 interface Input {
@@ -99,7 +99,7 @@ export const retry = <A, R>(effect: Effect.Effect<A, AIError, R>) =>
       // Preserve its error without silently regenerating or manufacturing a usage receipt.
       if (result.failure.reason._tag === "InvalidProviderOutput" && result.failure.reason.classification === "incomplete-stream")
         return yield* result.failure
-      const decision = yield* decide({ cause: result.failure, retry: isRetryable(result.failure) })
+      const decision = yield* decide({ cause: result.failure, retry: result.failure.isRetryable })
       if (!decision?.retry) return yield* result.failure
       yield* Effect.sleep(Duration.millis(decision.delay))
     }

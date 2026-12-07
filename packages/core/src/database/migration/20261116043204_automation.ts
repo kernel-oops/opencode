@@ -1,11 +1,16 @@
-import { Effect } from "effect"
 import type { DatabaseMigration } from "../migration.js"
+
+// Fork: prompts that name the removed schedule tools are rewritten to the automation tools that replace them.
+const prompt = [
+  ["tools.opencode.schedule_", "tools.automation."],
+  ["opencode_schedule_", "automation_"],
+  ...["create", "list", "pause", "resume", "delete"].map((name) => [`schedule_${name}`, `automation_${name}`]),
+].reduce((sql, [from, to]) => `replace(${sql}, '${from}', '${to}')`, "json_extract(s.`action`, '$.prompt')")
 
 const migration: DatabaseMigration.Migration = {
   id: "20261116043204_automation",
-  up(tx) {
-    return Effect.gen(function* () {
-      yield* tx.run(`
+  statements: [
+    `
         CREATE TABLE \`automation\` (
           \`id\` text PRIMARY KEY,
           \`project_id\` text NOT NULL,
@@ -29,26 +34,18 @@ const migration: DatabaseMigration.Migration = {
           \`time_created\` integer NOT NULL,
           \`time_updated\` integer NOT NULL
         );
-      `)
-      yield* tx.run(`DROP INDEX IF EXISTS \`schedule_session_idx\`;`)
-      yield* tx.run(`DROP INDEX IF EXISTS \`schedule_due_idx\`;`)
-      yield* tx.run(`CREATE INDEX \`automation_project_idx\` ON \`automation\` (\`project_id\`);`)
-      yield* tx.run(`CREATE INDEX \`automation_session_idx\` ON \`automation\` (\`session_id\`);`)
-      yield* tx.run(
-        `CREATE INDEX \`automation_due_idx\` ON \`automation\` (\`next_due_at\`) WHERE "automation"."status" = 'active' and "automation"."next_due_at" is not null;`,
-      )
-      // Carry over live schedules that map onto automations unchanged: a prompt into their Session with no `if` or
-      // `until` check and no `ends.times` limit. Gated or counted schedules, and finished ones, are dropped, since
-      // without their condition or limit they would run differently.
-      // Fork: prompts that name the removed schedule tools are rewritten to the automation tools that replace them.
-      // Fork: the fork's `delivery` column (queued schedules, 20261104100530_schedule_delivery) moves into the prompt
-      // action, and a one-shot (`at` or `in`) with a run limit carries over too, since it runs once either way.
-      const prompt = [
-        ["tools.opencode.schedule_", "tools.automation."],
-        ["opencode_schedule_", "automation_"],
-        ...["create", "list", "pause", "resume", "delete"].map((name) => [`schedule_${name}`, `automation_${name}`]),
-      ].reduce((sql, [from, to]) => `replace(${sql}, '${from}', '${to}')`, "json_extract(s.`action`, '$.prompt')")
-      yield* tx.run(`
+      `,
+    `DROP INDEX IF EXISTS \`schedule_session_idx\`;`,
+    `DROP INDEX IF EXISTS \`schedule_due_idx\`;`,
+    `CREATE INDEX \`automation_project_idx\` ON \`automation\` (\`project_id\`);`,
+    `CREATE INDEX \`automation_session_idx\` ON \`automation\` (\`session_id\`);`,
+    `CREATE INDEX \`automation_due_idx\` ON \`automation\` (\`next_due_at\`) WHERE "automation"."status" = 'active' and "automation"."next_due_at" is not null;`,
+    // Carry over live schedules that map onto automations unchanged: a prompt into their Session with no `if` or
+    // `until` check and no `ends.times` limit. Gated or counted schedules, and finished ones, are dropped, since
+    // without their condition or limit they would run differently.
+    // Fork: the fork's `delivery` column (queued schedules, 20261104100530_schedule_delivery) moves into the prompt
+    // action, and a one-shot (`at` or `in`) with a run limit carries over too, since it runs once either way.
+    `
         INSERT INTO \`automation\` (
           \`id\`, \`project_id\`, \`session_id\`, \`directory\`, \`name\`, \`trigger\`, \`tz\`, \`action\`, \`status\`,
           \`next_due_at\`, \`expires_at\`, \`run_count\`, \`last_run_at\`, \`last_message_id\`, \`last_outcome\`,
@@ -85,10 +82,9 @@ const migration: DatabaseMigration.Migration = {
           AND s.\`check\` IS NULL
           AND (s.\`remaining_runs\` IS NULL OR json_extract(s.\`when\`, '$.type') IN ('at', 'in'))
           AND s.\`next_due_at\` IS NOT NULL;
-      `)
-      yield* tx.run(`DROP TABLE \`schedule\`;`)
-    })
-  },
+      `,
+    `DROP TABLE \`schedule\`;`,
+  ],
 }
 
 export default migration

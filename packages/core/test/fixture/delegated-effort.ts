@@ -2,6 +2,7 @@ import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Image } from "@opencode/core/image"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import type { FileSystem } from "@opencode/core/filesystem"
 import { Model } from "@opencode/core/model"
@@ -74,7 +75,7 @@ export const effortLocations = makeGlobalNode({
         effortModel("disabled", false),
         Model.Info.make({ ...effortModel("alternate"), providerID: Provider.ID.make("other") }),
       ]
-      return yield* LocationServiceMap.make(
+      return yield* makeLocationServiceMap(
         (_ref: Location.Ref) =>
           Layer.merge(
             LayerNode.compile(LayerNode.group([PluginHooks.node, Image.node, Skill.node, Plugin.node]), {

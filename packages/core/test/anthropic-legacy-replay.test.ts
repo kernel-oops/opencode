@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { DateTime, Effect } from "effect"
-import { ai, type ContentPart } from "@opencode/ai/effect"
-import { AnthropicMessages } from "@opencode/ai/protocols"
+import { ai, LanguageModel, type ContentPart } from "@opencode/ai/effect"
+import { AnthropicMessages } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
@@ -17,7 +17,7 @@ const project = (content: unknown[], extra = {}) => toLLMMessages([SessionLegacy
   type: "assistant", id: "msg_fixture", model: ref, content, finish: "stop", ...extra,
 }) as unknown as SessionMessage.Assistant], ref, "anthropic")
 const compile = (messages: ReturnType<typeof project>) => Effect.runPromise(compileRequest(ai.request({
-  model: AnthropicMessages.route.model({ id: "fixture" }), messages, cache: "none", toolChoice: "none",
+  model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }), messages, cache: "none", toolChoice: "none",
 })))
 const completed = { status: "completed", input: { inert: true }, content: [{ type: "text", text: "Synthetic historical result only" }] }
 

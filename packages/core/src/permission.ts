@@ -2,13 +2,20 @@ export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
-import { Context, Deferred, Duration, Effect, Layer, Schema, Scope } from "effect"
+import path from "node:path"
+import { Context, Deferred, Duration, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
+import { Config } from "./config.js"
+import { Environment } from "./environment/index.js"
 import { Location } from "./location.js"
+import { Machines } from "./machine/machines.js"
+import { ManagedPolicy } from "./managed-policy.js"
 import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
+import { SessionEvent } from "./session/event.js"
+import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
 import { PermissionPolicy } from "./permission/policy.js"
@@ -109,6 +116,14 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permissi
   requestID: ID,
 }) {}
 
+export class AlreadyExistsError extends Schema.TaggedError<AlreadyExistsError>()("Permission.AlreadyExistsError", {
+  requestID: ID,
+}) {
+  override get message() {
+    return `Permission request already pending: ${this.requestID}`
+  }
+}
+
 export class InvalidReplyError extends Schema.TaggedError<InvalidReplyError>()("Permission.InvalidReplyError", {
   message: Schema.String,
 }) {}
@@ -146,7 +161,32 @@ export const REVIEW_REQUEST_EXPIRED_MESSAGE =
 export const PERMISSION_REQUEST_EXPIRED_MESSAGE =
   "The user did not answer this permission request within 2 minutes, so it was rejected and did not run. Do not stop or wait: carry on with any other work that does not depend on it. Tell the user in plain words exactly what you wanted to do and why. If the user says to go ahead, retry the same call once; the retry creates a fresh request for them to answer."
 
-export { ignoresCase, pathActions } from "./permission/policy.js"
+export { type EvaluateOptions, ignoresCase, pathActions } from "./permission/policy.js"
+
+/** Path case-sensitivity options for the enclosing Location and any paired machines. */
+export const evaluateOptions = Effect.gen(function* () {
+  const environment = Option.getOrUndefined(yield* Effect.serviceOption(Environment.Service))
+  const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const machines = Option.getOrUndefined(yield* Effect.serviceOption(Machines.Service))
+  const isServerLocation =
+    (!environment || environment.id === Environment.localID) && location?.workspaceID === undefined
+  const caseInsensitive = locationCaseInsensitive(environment, location)
+  const machineCaseInsensitive =
+    isServerLocation && machines
+      ? (machine: string) => machines.caseInsensitive(Environment.ID.make(machine))
+      : undefined
+  if (caseInsensitive === undefined && machineCaseInsensitive === undefined) return undefined
+  return {
+    ...(caseInsensitive !== undefined ? { caseInsensitive } : {}),
+    ...(machineCaseInsensitive ? { machineCaseInsensitive } : {}),
+  } satisfies PermissionPolicy.EvaluateOptions
+})
+
+function locationCaseInsensitive(environment?: Environment.Interface, location?: Location.Interface) {
+  if (environment && !environment.local) return environment.caseInsensitive ?? environment.path === path.win32
+  if (location?.workspaceID !== undefined) return false
+  return environment?.caseInsensitive
+}
 
 /**
  * What "Allow always" saves for a web URL: its site, so approving one page doesn't allow every URL. Rules match the URL
@@ -195,7 +235,7 @@ export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
 
 export interface Interface {
   readonly close: Effect.Effect<void>
-  readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError>
+  readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError | AlreadyExistsError>
   readonly assert: (input: AssertInput) => Effect.Effect<void, Error | SessionErrors.NotFoundError>
   readonly reply: (input: ReplyInput, nativeClient?: boolean) => Effect.Effect<void, NotFoundError | InvalidReplyError>
   /** Fails only when the rules deny the request; never asks the user. */
@@ -225,12 +265,20 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const config = yield* Config.Service
     const location = yield* Location.Service
     const agents = yield* Agent.Service
     const sessions = yield* SessionStore.Service
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
     const db = (yield* Database.Service).db
+    const options = yield* evaluateOptions
+    // Rule evaluation that honours the Location's path case-sensitivity.
+    const ruleEffect = (action: string, resource: string, rules: Permission.Ruleset) =>
+      PermissionPolicy.evaluate(PermissionPolicy.fromRules(rules), action, resource, options).effect
+    const ruleMatches = (action: string, resource: string, rule: Permission.Rule) =>
+      Wildcard.match(action, rule.action) &&
+      Wildcard.match(resource, rule.resource, PermissionPolicy.ignoresCase(action, resource, options))
     const pending = new Map<ID, Pending>()
     const scope = yield* Effect.scope
     const parents = new Map<string, Tool.CallID>()
@@ -294,7 +342,7 @@ const layer = Layer.effect(
     function refusal(input: Pick<Request, "action" | "resources">, layered: ReadonlyArray<Layered>) {
       for (const resource of input.resources) {
         const decided = layered.findLast(
-          (item) => Wildcard.match(input.action, item.rule.action) && Wildcard.match(resource, item.rule.resource),
+          (item) => ruleMatches(input.action, resource, item.rule),
         )
         if (decided?.rule.effect === "deny") return { resource, ...decided }
       }
@@ -402,7 +450,7 @@ const layer = Layer.effect(
         const layers = (resource: string) => [
           ...ceilings,
           ...sessionCeilings.filter((rules) =>
-            rules.some((rule) => Wildcard.match(input.action, rule.action) && Wildcard.match(resource, rule.resource)),
+            rules.some((rule) => ruleMatches(input.action, resource, rule)),
           ),
         ]
         let reason: string | undefined
@@ -418,8 +466,8 @@ const layer = Layer.effect(
           for (const resource of input.resources) {
             for (const [index, { rules, layer }] of named.entries()) {
               // Session layers are evaluated only when a rule matches.
-              if (index >= 2 && !rules.some((rule) => Wildcard.match(input.action, rule.action) && Wildcard.match(resource, rule.resource))) continue
-              const rule = evaluate(input.action, resource, rules)
+              if (index >= 2 && !rules.some((rule) => ruleMatches(input.action, resource, rule))) continue
+              const rule = PermissionPolicy.evaluate(PermissionPolicy.fromRules(rules), input.action, resource, options)
               if (rule.effect === "deny") {
                 reason = `${layer}: ${input.action} ${resource} denied by rule ${rule.action} ${rule.resource}`
                 break
@@ -506,17 +554,29 @@ const layer = Layer.effect(
         })
         return { effect: "deny" as const, rules: decided.rules, message: undefined, reason }
       }
-      const all = [...decided.rules, ...(yield* savedRules())]
+      const statements = ManagedPolicy.statements(yield* config.entries())
+      const policy = ManagedPolicy.toolPolicy(statements, input, options)
+      if (policy?.effect === "deny")
+        return {
+          effect: "deny" as const,
+          rules: decided.rules,
+          message: policy.message,
+          reason: `refused by managed policy${policy.message ? `: ${policy.message}` : ""}`,
+        }
+      // Managed policy may forbid saved approvals for this request: saved rules neither apply nor get offered.
+      const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
+      const save = saveDenied ? undefined : input.save
+      const all = [...decided.rules, ...(saveDenied ? [] : yield* savedRules())]
       const stamp = JSON.stringify([ceiling.fingerprint, decided, all, context.root, reviewerRevision, reviewBinding(input)])
       if (approval && (!context.complete || approval.stamp !== stamp || !approval.receipt.valid()))
         return { effect: "stale" as const, rules: all, message: undefined, reason: undefined, staleReasons: ["manualReviewChanged"] }
       const effects = input.resources.map(
         (resource) =>
-          evaluate(
+          ruleEffect(
             input.action,
             resource,
             input.action === "new_session" ? all.filter((rule) => rule.action === "new_session") : all,
-          ).effect,
+          ),
       )
       const effect: Permission.Effect = effects.includes("ask") ? "ask" : "allow"
       // Fork: reviewers see the row (parent) source, so the binding checks below compare against that same source.
@@ -568,7 +628,7 @@ const layer = Layer.effect(
             ? describeRefusal(currentRefused)
             : "delegated source review or current policy refused the action",
         }
-      const currentAll = [...current.rules, ...(yield* savedRules())]
+      const currentAll = [...current.rules, ...(saveDenied ? [] : yield* savedRules())]
       const currentContext = yield* reviewContext(input.sessionID)
       const changes = {
         sourceAuthorityChanged: ceiling.fingerprint !== currentCeiling.fingerprint,
@@ -637,12 +697,32 @@ const layer = Layer.effect(
         staleReasons,
       })
       const unattended = yield* Unattended
+      // Upstream managed policy: a required ask goes to the user (never auto-approved), or is refused unattended.
+      if (finalEffect !== "deny" && finalEffect !== "stale" && policy?.effect === "ask") {
+        if (unattended === undefined)
+          return {
+            effect: "ask" as const,
+            message: event.message,
+            rules: all,
+            reason,
+            staleReasons,
+            // A required ask cannot be saved: "Always" would bypass the managed policy next time.
+            required: true,
+          }
+        return {
+          effect: "deny" as const,
+          message: `Permission ${input.action} needs approval, and nobody is present to give it`,
+          rules: all,
+          reason,
+          staleReasons,
+        }
+      }
       if (finalEffect === "ask" && unattended !== undefined) {
         // Upstream #65945: when a hook downgraded `allow` to `ask`, unattended rules must allow the request
         // themselves rather than inheriting the pre-hook `allow`.
         const settled = effect === "ask" ? [...all, ...unattended] : unattended
         const allowed = !manual && !reviewed && (effect === "ask" || input.resources.length > 0) &&
-          input.resources.every((resource) => evaluate(input.action, resource, settled).effect === "allow")
+          input.resources.every((resource) => ruleEffect(input.action, resource, settled) === "allow")
         if (allowed) return { effect: "allow" as const, rules: all }
         return {
           effect: "deny" as const,
@@ -662,19 +742,25 @@ const layer = Layer.effect(
         reason,
         staleReasons,
         review: manual,
+        save,
       }
     })
 
-    function request(input: AssertInput, message?: string): Request {
+    function request(
+      input: AssertInput,
+      result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
+    ): Request {
+      const base = input.metadata && withoutUndefined(input.metadata)
+      const metadata = result.required ? { ...base, required: true } : base
       return {
         id: input.id ?? ID.create(),
         sessionID: input.sessionID,
         action: input.action,
         resources: input.resources,
-        save: input.save,
-        metadata: input.metadata && withoutUndefined(input.metadata),
+        save: result.save,
+        metadata,
         source: row(input.source),
-        message,
+        message: result.message,
       }
     }
 
@@ -690,8 +776,7 @@ const layer = Layer.effect(
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
           }
-          if (pending.has(request.id))
-            return yield* Effect.die(new Error(`Duplicate pending permission ID: ${request.id}`))
+          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
           pending.set(request.id, item)
           if (detached) yield* Effect.forkIn(Effect.interruptible(awaitAnswer(item).pipe(Effect.ignore)), scope)
           yield* bus
@@ -740,7 +825,7 @@ const layer = Layer.effect(
       input = structuredClone({ ...input, id: input.id ?? ID.create() })
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input)
-      const value = request(input, result.message)
+      const value = request(input, result)
       if (result.effect === "ask") {
         // Nobody in core awaits an externally created request, so its expiry timer runs in the service scope
         // and ends as soon as the request is answered or the service closes.
@@ -769,8 +854,11 @@ const layer = Layer.effect(
               })
             }
             if (result.effect === "allow") return
-            const value = request(input, result.message)
-            const item = yield* create(result.review ? { ...value, review: { kind: "model-refusal", reason: result.review.receipt.reason } } : value, input.agent, result.review)
+            const value = request(input, result)
+            const item = yield* create(result.review ? { ...value, review: { kind: "model-refusal", reason: result.review.receipt.reason } } : value, input.agent, result.review).pipe(
+              // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
+              Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
+            )
             return yield* restore(awaitAnswer(item)).pipe(
               Effect.flatMap(() => evaluateInput(input, item.review)),
               Effect.flatMap((current) =>
@@ -878,6 +966,7 @@ const layer = Layer.effect(
 
           for (const item of Array.from(pending.values())) {
             if (item.review || pending.get(item.request.id) !== item) continue
+            if (item.request.metadata?.required === true) continue
             const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
               Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
             )
@@ -919,6 +1008,14 @@ const layer = Layer.effect(
       return Array.from(pending.values(), (item) => item.request).filter((request) => request.sessionID === sessionID)
     })
 
+    // Standalone asks have no awaiting fiber, so a Session delete must reject them at the owner.
+    yield* bus.subscribe(SessionEvent.Deleted).pipe(
+      Stream.runForEach((event) =>
+        InteractionSettlement.settle({ sessionID: event.data.sessionID, permission: { forSession, reply } }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
   }),
 )
@@ -938,7 +1035,10 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Bus.node,
+    Config.node,
+    Environment.node,
     Location.node,
+    Machines.node,
     Agent.node,
     SessionStore.node,
     PermissionSaved.node,

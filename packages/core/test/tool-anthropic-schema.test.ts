@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect, Exit, Layer, Schema } from "effect"
-import { ai } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/protocols"
+import { ai, LanguageModel } from "@opencode/ai/effect"
+import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
 import { NewSessionTool } from "../src/tool/plugin/new-session"
 import { definition, execute } from "../src/tool/runtime"
@@ -79,7 +79,7 @@ registryTests.effect("real registry snapshot retains all native inputs plus plug
     const before = JSON.stringify(snapshot.definitions)
     const prepared = yield* compileRequest(
       ai.request({
-        model: AnthropicMessages.route.model({ id: "fixture" }),
+        model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
         prompt: "Fixture",
         tools: snapshot.definitions,
         toolChoice: "none",
@@ -157,7 +157,7 @@ test("real NewSession Input projects only the Anthropic declaration; original va
   const anthropic = await Effect.runPromise(
     compileRequest(
       ai.request({
-        model: AnthropicMessages.route.model({ id: "fixture" }),
+        model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
         prompt: "Fixture",
         tools: [original],
         cache: "none",
@@ -173,7 +173,7 @@ test("real NewSession Input projects only the Anthropic declaration; original va
   const openai = await Effect.runPromise(
     compileRequest(
       ai.request({
-        model: OpenAIResponses.route.model({ id: "fixture" }),
+        model: LanguageModel.make({ provider: "fixture", api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" }), id: "fixture" }),
         prompt: "Fixture",
         tools: [original],
         cache: "none",

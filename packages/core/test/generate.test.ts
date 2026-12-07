@@ -1,23 +1,24 @@
 import { describe, expect } from "bun:test"
 import {
+  AI,
   AIError,
   InvalidProviderOutputError,
-  LLMResponse,
+  Message,
   type LLMRequest,
+  type TextResponse,
   Usage,
   AuthenticationError,
   HttpContext,
   InvalidRequestError,
   LanguageModel,
-  LLMClient,
   ProviderInternalError,
   QuotaExceededError,
   RateLimitError,
   TransportError,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
+import { RequestExecutor } from "@opencode/ai/internal"
+import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { Credential } from "@opencode/core/credential"
 import { Generate } from "@opencode/core/generate"
@@ -39,7 +40,11 @@ const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
   package: Provider.aisdk("@ai-sdk/perplexity"),
 })
-const runtime = LanguageModel.make({ id: "gemini", provider: "test-provider", route: OpenAIChat.route })
+const runtime = LanguageModel.make({
+  id: "gemini",
+  provider: "test-provider",
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+})
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 
 const providers = Layer.mock(Provider.Service, {
@@ -56,7 +61,6 @@ const integrations = Layer.mock(Integration.Service, {
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
-    update: () => Effect.die("unused"),
     remove: () => Effect.die("unused"),
     status: () => Effect.die("unused"),
   },
@@ -94,18 +98,17 @@ const retryIt = testEffect(
 )
 
 const responseSchema = { name: "permission_test_v1", schema: { type: "object", additionalProperties: false } }
-for (const protocol of [OpenAIResponses.route, AnthropicMessages.route, OpenAIChat.route]) {
+for (const protocol of [OpenAIResponses, AnthropicMessages, OpenAIChat]) {
   for (const finish of ["stop", "length", "content-filter", "unknown", "tool-calls", "error"] as const) {
-    testEffect(Layer.empty).effect(`native schema ${protocol.id} ${finish}`, () =>
+    testEffect(Layer.empty).effect(`native schema ${protocol.api.name} ${finish}`, () =>
       Effect.gen(function* () {
-        const model = LanguageModel.make({ id: "api-model", provider: "alias", route: protocol })
+        const model = LanguageModel.make({ id: "api-model", provider: "alias", api: protocol.api })
         const requests: LLMRequest[] = []
-        const base = LLMResponse.fromEvents(TestLLM.text('{"outcome":"allow"}', "schema"))!
-        const fake = Layer.mock(LLMClient.Service, {
+        const fake = TestAI.layer({
           generate: (request) =>
-            Effect.sync(() => {
+            Effect.sync((): TextResponse => {
               requests.push(request)
-              return new LLMResponse({ ...base, finishReason: { normalized: finish } })
+              return { message: Message.assistant('{"outcome":"allow"}'), finish: { reason: finish } }
             }),
         })
         const resolution = Layer.mock(ModelResolver.Service, {
@@ -122,7 +125,7 @@ for (const protocol of [OpenAIResponses.route, AnthropicMessages.route, OpenAICh
           const generate = yield* Generate.Service
           return yield* generate.result({ prompt: "Unchanged prompt", responseSchema })
         }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(fake, resolution, generateDeps)))), Effect.exit)
-        if (protocol === OpenAIChat.route) {
+        if (protocol === OpenAIChat) {
           expect(Exit.isFailure(exit)).toBe(true)
           expect(requests).toHaveLength(0)
           return
@@ -130,15 +133,15 @@ for (const protocol of [OpenAIResponses.route, AnthropicMessages.route, OpenAICh
         expect(requests).toHaveLength(1)
         const request = requests[0]!
         expect(request.model).toBe(model)
-        expect(request.headers?.["x-opencode-session"]).toStartWith("ses_")
+        expect(request.http?.headers?.["x-opencode-session"]).toStartWith("ses_")
         expect(request.http?.body).toEqual(
-          protocol === OpenAIResponses.route
+          protocol === OpenAIResponses
             ? { text: { format: { type: "json_schema", ...responseSchema, strict: true } } }
             : { output_config: { format: { type: "json_schema", schema: responseSchema.schema } } },
         )
         expect(Exit.isSuccess(exit)).toBe(finish === "stop")
         if (Exit.isSuccess(exit)) expect(exit.value.responseSchemaName).toBe(responseSchema.name)
-        expect(model.route).toBe(protocol)
+        expect(model.api).toBe(protocol.api)
       }),
     )
   }
@@ -213,12 +216,12 @@ for (const usage of [
   testEffect(Layer.empty).effect(`structured generation preserves actual usage ${JSON.stringify(usage)}`, () =>
     Effect.gen(function* () {
       const calls: number[] = []
-      const response = LLMResponse.fromEvents(TestLLM.text("OK", "receipt"))!
-      const fake = Layer.mock(LLMClient.Service, {
+      const response: TextResponse = { message: Message.assistant("OK"), finish: { reason: "stop" } }
+      const fake = TestAI.layer({
         generate: () =>
-          Effect.sync(() => {
+          Effect.sync((): TextResponse => {
             calls.push(1)
-            return new LLMResponse({ ...response, usage })
+            return usage ? { ...response, usage } : response
           }),
       })
       const model = Layer.mock(ModelResolver.Service, {
@@ -278,7 +281,7 @@ for (const usage of [
 testEffect(Layer.empty).effect("generation interruption propagates without retry or fallback", () =>
   Effect.gen(function* () {
     const calls: number[] = []
-    const fake = Layer.mock(LLMClient.Service, {
+    const fake = TestAI.layer({
       generate: () => Effect.sync(() => calls.push(1)).pipe(Effect.andThen(Effect.interrupt)),
     })
     const model = Layer.mock(ModelResolver.Service, {
@@ -303,7 +306,7 @@ testEffect(Layer.empty).effect("generation interruption propagates without retry
 testEffect(Layer.empty).effect("truncated generation retains its error mapping without retry or a receipt", () =>
   Effect.gen(function* () {
     const calls: number[] = []
-    const fake = Layer.mock(LLMClient.Service, {
+    const fake = TestAI.layer({
       generate: () =>
         Effect.sync(() => calls.push(1)).pipe(
           Effect.andThen(
@@ -505,7 +508,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       ),
     )
     const executor = RequestExecutor.layer.pipe(Layer.provide(http))
-    const native = LLMClient.layer.pipe(Layer.provide(executor))
+    const native = AI.layer.pipe(Layer.provide(executor))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
@@ -571,7 +574,7 @@ describe("image and decision generation", () => {
         Provider.Info.make({
           ...Provider.Info.empty(providerID),
           activation: "enabled",
-          settings: 
+          settings:
             // A local host like LM Studio is enabled with no key.
             providerID === "lmstudio"
               ? { baseURL: "http://127.0.0.1:1234/v1", provider: "lmstudio", apiKey: "" }
@@ -617,7 +620,6 @@ describe("image and decision generation", () => {
       key: () => Effect.die("unused"),
       external: () => Effect.die("unused"),
       activate: () => Effect.die("unused"),
-      update: () => Effect.die("unused"),
       remove: () => Effect.die("unused"),
       status: () => Effect.die("unused"),
     },
@@ -690,7 +692,9 @@ describe("image and decision generation", () => {
     Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
   )
   const mediaIt = testEffect(
-    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor))),
+    Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(executor)), mediaModels, executor)),
+    ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>
     Ref.make({

@@ -20,7 +20,7 @@ import type {
 import type { CompactionPayload } from "@opencode/schema/session-inbox"
 import type { Database } from "../database/database.js"
 import { KVTable } from "../kv/sql.js"
-import { CompactionConflictError, NotFoundError } from "./error.js"
+import { ClosedError, CompactionConflictError, NotFoundError } from "./error.js"
 import { checkpointBinding, decodeMessageRowSync, decodeMessageRows, decodeStoredRow, withParts } from "./history.js"
 import { SessionContextBudget } from "./context-budget.js"
 import { SessionInbox } from "./inbox.js"
@@ -661,7 +661,7 @@ type Admit = (input: {
   readonly id: SessionMessage.ID
   readonly checkpoint: Binding
   readonly commit: () => Effect.Effect<void>
-}) => Effect.Effect<SessionInbox.Info, NotFoundError | CompactionConflictError>
+}) => Effect.Effect<SessionInbox.Info, NotFoundError | ClosedError | CompactionConflictError>
 
 export const compact = Effect.fn("SessionStateCheckpoint.compact")(function* (
   db: DatabaseService,
@@ -716,6 +716,7 @@ const compactFrom = Effect.fnUntraced(function* (
     ),
     Effect.catchTag("Session.CompactionConflictError", () => Effect.succeed(conflict)),
     Effect.catchTag("Session.NotFoundError", () => Effect.succeed(fail("invalid_source", "Session not found"))),
+    Effect.catchTag("Session.ClosedError", () => Effect.succeed(fail("invalid_source", "Session is closed"))),
     Effect.catchDefect((defect) =>
       defect instanceof Blocked ? Effect.succeed(fail(defect.code, defect.message)) : Effect.die(defect),
     ),

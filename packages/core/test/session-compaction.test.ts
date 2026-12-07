@@ -1,18 +1,18 @@
+import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
-  LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   ToolDefinition,
   type LLMRequest,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { EventTable } from "@opencode/core/event/sql"
@@ -21,6 +21,7 @@ import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionCompactionBackground } from "@opencode/core/session/compaction-background"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { SessionCompactionSubagents } from "@opencode/core/session/compaction-subagents"
 import type { SessionContext } from "@opencode/core/session/context"
 import { MessageDecodeError } from "@opencode/core/session/error"
@@ -64,7 +65,7 @@ let reject: ((request: LLMRequest) => boolean) | undefined
 const model = LanguageModel.make({
   id: "summary-model",
   provider: "test",
-  route: OpenAIChat.route,
+  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -76,7 +77,7 @@ const cost = [
     },
   },
 ]
-const client = Layer.mock(LLMClient.Service)({
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
     if (reject?.(request)) {
@@ -90,10 +91,9 @@ const client = Layer.mock(LLMClient.Service)({
       Stream.drain,
       Stream.concat(
         Stream.make(
-          LLMEvent.textDelta({ id: "summary", text: summaryReplies.shift() ?? "## Objective\n- manual summary" }),
-          LLMEvent.stepFinish({
-            index: 0,
-            reason: { normalized: "stop" },
+          StreamEvent.textDelta({ id: "summary", text: summaryReplies.shift() ?? "## Objective\n- manual summary" }),
+          StreamEvent.finish({
+            reason: "stop",
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -102,9 +102,6 @@ const client = Layer.mock(LLMClient.Service)({
               cacheWriteInputTokens: 2,
               reasoningTokens: 2,
             },
-          }),
-          LLMEvent.finish({
-            reason: { normalized: "stop" },
           }),
         ),
       ),
@@ -131,7 +128,7 @@ const layer = AppNodeBuilder.build(
   ]),
   [
     Bus.node.replace(Bus.configured({ persist: true })),
-    llmClient.replace(client),
+    aiClient.replace(client),
     SessionRunnerModel.node.replace(
       Layer.mock(SessionRunnerModel.Service)({ resolve: () => Effect.succeed(resolved) }),
     ),
@@ -280,7 +277,7 @@ it.effect("Haiku original reference controls strict 15k retention with a separat
       for (const id of ["claude-haiku-5-5", "claude-haiku"]) {
         const session = yield* insertSession(Session.ID.create())
         const selected = SessionRunnerModel.resolved(
-          LanguageModel.make({ id, provider: providerID, route: OpenAIChat.route }),
+          LanguageModel.make({ id, provider: providerID, api: OpenAIChat.api }),
           {
             capabilities: resolved.capabilities,
             cost: [],
@@ -346,7 +343,7 @@ it.effect("Haiku original reference controls strict 15k retention with a separat
       time: { created: 1, completed: 1 },
     })
     const haiku = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "claude-haiku-5-5", provider: "anthropic", route: OpenAIChat.route }),
+      LanguageModel.make({ id: "claude-haiku-5-5", provider: "anthropic", api: OpenAIChat.api }),
       {
         capabilities: resolved.capabilities,
         cost: [],
@@ -972,8 +969,8 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     ])
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.promptCacheKey).toBe(parentID)
-    expect(requests[0]?.headers).toEqual({
+    expect(requests[0]?.affinity).toBe(parentID)
+    expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": session.id,
       "x-opencode-parent-session-id": parentID,
       "x-session-affinity": parentID,
@@ -1359,7 +1356,7 @@ it.effect("native compaction fails without a model call on a route that cannot c
       status: "failed",
       error: {
         type: "provider.unsupported-operation",
-        message: "Native compaction is not supported for test/openai-chat",
+        message: "Native compaction is not supported for test/chat-completions",
       },
     })
     expect(requests).toHaveLength(0)
@@ -1388,7 +1385,7 @@ it.effect("forked session compaction reuses the fork root prompt cache key", () 
     })
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.promptCacheKey).toBe(rootID)
+    expect(requests[0]?.affinity).toBe(rootID)
   }),
 )
 
@@ -2026,7 +2023,13 @@ const runningShell = (sessionID: Session.ID, shellID: string, command = `run ${s
 
 /** Keeps a background subagent job for `childSessionID` running until the test ends. */
 const runningSubagent = (parentSessionID: Session.ID, childSessionID: Session.ID) =>
-  runningJob(childSessionID, { kind: "subagent", parentSessionID, childSessionID, agent: "explore", description: "Run" })
+  runningJob(childSessionID, {
+    kind: "subagent",
+    parentSessionID,
+    childSessionID,
+    agent: "explore",
+    description: "Run",
+  })
 
 const runningJob = (id: string, recovery: Job.Recovery) =>
   Effect.gen(function* () {
@@ -2128,6 +2131,27 @@ flagged.effect("compaction lists an automation run's child only while the parent
     expect(yield* subagentsOf(parent.id)).toMatchObject([
       { id: "ses_aut_continued_1", status: "running" },
       { id: "ses_sub_real", status: "idle" },
+    ])
+  }),
+)
+
+flagged.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
+  Effect.gen(function* () {
+    const parent = yield* insertSession(Session.ID.make("ses_subagents_codemode"))
+    yield* child(parent.id, "ses_sub_real_cm", 1)
+    const marker = (id: string) => ({ [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } })
+    yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX_IDLE }), (_, index) => {
+      const id = `ses_cm_idle_${index}`
+      return child(parent.id, id, 10 + index, { metadata: marker(id) })
+    })
+    yield* child(parent.id, "ses_cm_continued_1", 100, { metadata: marker("ses_cm_continued_1") })
+    yield* runningSubagent(parent.id, Session.ID.make("ses_cm_continued_1"))
+    const messages = [textUser("Question")]
+    yield* storeMessages(parent.id, messages)
+    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+    expect(yield* subagentsOf(parent.id)).toMatchObject([
+      { id: "ses_cm_continued_1", status: "running" },
+      { id: "ses_sub_real_cm", status: "idle" },
     ])
   }),
 )
