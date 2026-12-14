@@ -735,6 +735,7 @@ export function fromPromise(plugin: Plugin) {
           },
           session: {
             activity: fork.activity,
+            wakeRetries: (input) => run(host.session.wakeRetries(input)),
             reviewRoot: (input) => run(host.session.reviewRoot(input)),
             reviewEvidence: (input) => run(host.session.reviewEvidence(input)),
             stateCheckpoint: {

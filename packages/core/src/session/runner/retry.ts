@@ -3,6 +3,7 @@ import { SessionContextBudget } from "../context-budget.js"
 
 import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
+import type { Location } from "@opencode/schema/location"
 import { Model } from "@opencode/schema/model"
 import { SessionError } from "@opencode/schema/session-error"
 import { Clock, Duration, Effect } from "effect"
@@ -12,6 +13,7 @@ import type { PluginHooks } from "../../plugin/hooks.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
+import { RetryRecovery } from "./recovery.js"
 
 interface Input {
   readonly cause: AIError
@@ -54,25 +56,38 @@ export const policy = (sessionID: SessionSchema.ID) =>
       })
   })
 
+export const eligible = (error: SessionError.Error, delay: number, freshAssistant?: boolean) =>
+  !freshAssistant && delay >= 30_000 && error.type === "provider.rate-limit"
+
 export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
   Effect.gen(function* () {
     const decide = yield* policy(sessionID)
+    const recovery = yield* RetryRecovery.make
     const wait = (input: {
       readonly decision: Decision
       readonly assistantMessageID: SessionMessage.ID
       readonly error: SessionError.Error
+      readonly route?: RetryRecovery.Route
+      readonly location: Location.Ref
+      readonly freshAssistant?: boolean
     }) =>
       Effect.gen(function* () {
-        const scheduled = yield* Clock.currentTimeMillis
-        yield* bus.publish(SessionEvent.RetryScheduled, {
-          sessionID,
-          assistantMessageID: input.assistantMessageID,
-          attempt: input.decision.attempt,
-          at: scheduled + input.decision.delay,
-          error: input.error,
-        })
-        const remaining = Math.max(0, scheduled + input.decision.delay - (yield* Clock.currentTimeMillis))
+        const now = yield* Clock.currentTimeMillis
+        const floor = recovery.takeDeadline()
+        const at = Math.max(floor, now + input.decision.delay)
+        const publish = (at: number) =>
+          bus.publish(SessionEvent.RetryScheduled, {
+            sessionID,
+            assistantMessageID: input.assistantMessageID,
+            attempt: input.decision.attempt,
+            at,
+            error: input.error,
+          }).pipe(Effect.asVoid)
+        if (floor <= now && input.route && eligible(input.error, input.decision.delay, input.freshAssistant))
+          return yield* recovery.wait(input.route, input.location, at, publish)
+        yield* publish(at)
+        const remaining = Math.max(0, at - (yield* Clock.currentTimeMillis))
         yield* Effect.sleep(Duration.millis(remaining))
       })
-    return { decide, wait }
+    return { ...recovery, decide, wait }
   })

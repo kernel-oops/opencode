@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Stream } from "effect"
+import { HttpClientRequest } from "effect/http"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, LanguageModel, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
@@ -110,6 +111,87 @@ describe("HTTP transport timeouts", () => {
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
     }),
+  )
+
+  for (const timeout of [{ headers: 1_000 }, { total: 1_000 }])
+    it.effect(`internal backoff excludes only the wait from ${Object.keys(timeout)[0]} time`, () =>
+      Effect.gen(function* () {
+        const http: RequestExecutor.HttpMiddleware = (request, send) =>
+          Effect.gen(function* () {
+            yield* Effect.sleep("400 millis")
+            yield* RequestExecutor.backoff("15 minutes")
+            return yield* send(request)
+          })
+        const fiber = yield* ai
+          .generate(ai.request({ model, prompt: "Hello", http: { timeout } }), { http })
+          .pipe(RequestExecutor.withBackoff, Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("900999 millis")
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 millis")
+        const error = yield* Fiber.join(fiber)
+        expect(error.reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+      }),
+    )
+
+  it.effect("a streaming body gets only the whole-request budget left after the hook and backoff", () =>
+    Effect.gen(function* () {
+      const server = yield* stalledServer
+      const http: RequestExecutor.HttpMiddleware = (request, send) =>
+        Effect.gen(function* () {
+          yield* Effect.sleep("400 millis")
+          yield* RequestExecutor.backoff("15 minutes")
+          return yield* send(request)
+        })
+      const fiber = yield* ai
+        .generate(ai.request({ model, prompt: "Hello", http: { timeout: { total: 1_000, chunk: false } } }), { http })
+        .pipe(RequestExecutor.withBackoff, Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("900400 millis")
+      yield* Deferred.await(server.stalled)
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("599 millis")
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 millis")
+      expect((yield* Fiber.join(fiber)).reason).toMatchObject({ _tag: "Transport", operation: "read", code: "Timeout" })
+    }),
+  )
+
+  it.effect("a nested executor cannot suspend its caller's header timeout", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const request = HttpClientRequest.get("https://fixture.invalid")
+      const nested: RequestExecutor.HttpMiddleware = (req, send) =>
+        RequestExecutor.backoff("15 minutes").pipe(Effect.andThen(send(req)))
+      const outer = RequestExecutor.withTimeout(executor.execute, { headers: 1_000 })
+      const fiber = yield* outer(request, () => executor.execute(request, nested)).pipe(
+        RequestExecutor.withBackoff,
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* TestClock.adjust("1 second")
+      expect(fiber.pollUnsafe()).toBeDefined()
+      expect((yield* Fiber.join(fiber)).reason).toMatchObject({ _tag: "Transport", operation: "request", code: "Timeout" })
+    }).pipe(Effect.provide(silentServer)),
+  )
+
+  it.effect("interrupting an exempt wait cancels immediately and never sends", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const request = HttpClientRequest.get("https://fixture.invalid")
+      let sent = false
+      const fiber = yield* executor.execute(request, (req, send) =>
+        Effect.gen(function* () {
+          yield* RequestExecutor.backoff("15 minutes")
+          sent = true
+          return yield* send(req)
+        }),
+      ).pipe(RequestExecutor.withBackoff, Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("6 minutes")
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* Fiber.interrupt(fiber)
+      expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true)
+      yield* TestClock.adjust("15 minutes")
+      expect(sent).toBe(false)
+    }).pipe(Effect.provide(silentServer)),
   )
 
   it.effect("disables the header timeout with false", () =>

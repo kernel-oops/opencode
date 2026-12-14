@@ -1,4 +1,4 @@
-import { Cause, Clock, Duration, Effect, Layer, Stream } from "effect"
+import { Cause, Clock, Context, Deferred, Duration, Effect, Layer, Stream } from "effect"
 import {
   FetchHttpClient,
   Headers,
@@ -258,6 +258,47 @@ export const stream = (
     }),
   )
 
+// An internal pre-send backoff can be known only after authentication and HTTP middleware. Pause just that
+// wait, not the hooks, and preserve the time already spent against both the header and whole-request budgets.
+interface Backoff {
+  elapsed: number
+  pending?: Deferred.Deferred<void>
+}
+const CurrentBackoff = Context.Reference<Backoff | "enabled" | undefined>("@opencode/AI/RequestExecutor/Backoff", {
+  defaultValue: () => undefined,
+})
+export const withBackoff = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provideService(effect, CurrentBackoff, "enabled")
+
+export const backoff = (duration: Duration.Input) =>
+  Effect.gen(function* () {
+    const wait = Effect.sleep(duration)
+    const state = yield* CurrentBackoff
+    if (!state || state === "enabled") return yield* wait
+    const start = yield* Clock.currentTimeMillis
+    const done = Deferred.makeUnsafe<void>()
+    state.pending = done
+    yield* wait.pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          state.elapsed += (yield* Clock.currentTimeMillis) - start
+          state.pending = undefined
+          yield* Deferred.succeed(done, undefined)
+        }),
+      ),
+    )
+  })
+
+const expire = (state: Backoff, at: number, error: AIError) =>
+  Effect.gen(function* () {
+    while (true) {
+      if (state.pending) yield* Deferred.await(state.pending)
+      const remaining = at + state.elapsed - (yield* Clock.currentTimeMillis)
+      if (remaining <= 0) return yield* error
+      yield* Effect.sleep(Duration.millis(remaining))
+    }
+  })
+
 export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -280,13 +321,14 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
                 .execute(input)
                 .pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause))))),
             ).pipe(Effect.mapError((error) => httpError({ error, request, operation: "request" })))
-        const raw = yield* send.pipe(
-          Effect.timeoutOrElse({
-            duration: headersLimit,
-            orElse: () => Effect.fail(timeoutError(request.url, "request", "Timed out waiting for response headers")),
-          }),
-        )
-        const deadline = Duration.isFinite(total) ? started + Duration.toMillis(total) : undefined
+        // Each invocation owns its clock. Nested requests must never borrow the outer request's credit.
+        const state: Backoff | undefined = (yield* CurrentBackoff) === "enabled" ? { elapsed: 0 } : undefined
+        const timed = Effect.provideService(send, CurrentBackoff, state)
+        const expired = () => timeoutError(request.url, "request", "Timed out waiting for response headers")
+        const raw = yield* (state && Duration.isFinite(headersLimit)
+          ? Effect.raceFirst(timed, expire(state, started + Duration.toMillis(headersLimit), expired()))
+          : timed.pipe(Effect.timeoutOrElse({ duration: headersLimit, orElse: () => Effect.fail(expired()) })))
+        const deadline = Duration.isFinite(total) ? started + (state?.elapsed ?? 0) + Duration.toMillis(total) : undefined
         const response = yield* withBodyTimeouts(raw, {
           chunk: timeoutDuration(limits.chunk, DEFAULT_CHUNK_TIMEOUT_MS),
           deadline,

@@ -275,6 +275,15 @@ export type SessionDomain = Pick<
     }) => Effect.Effect<{ id: SessionMessage.ID }, Effect.Error<ReturnType<SessionApi<unknown>["synthetic"]>>>)
   /** Fork: whether the Session (with its descendants and background work) is busy, settled or recovering; undefined once deleted. */
   readonly activity: (input: { sessionID: Session.ID }) => Effect.Effect<SessionActivity | undefined>
+  /** Signal verified provider recovery in this Location. Returns 0 or 1 canary scheduled, never a new request.
+   * Give the exact base URL, verified upstream prefix ("" for plain) and optionally the full upstream model ID.
+   * A completed provider stream can then wake matching routes with identical credentials across Locations. */
+  readonly wakeRetries: (input: {
+    providerID: string
+    baseURL: string
+    prefix: string
+    modelID?: string
+  }) => Effect.Effect<number>
   /** Core lineage proof for permission evidence; not an HTTP endpoint or an approval capability. */
   readonly reviewRoot: (input: {
     sessionID: Session.ID

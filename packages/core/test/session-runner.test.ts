@@ -123,7 +123,8 @@ import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
-import { handlerLayer } from "../../ai/test/lib/http"
+import { handlerLayer, type HandlerInput } from "../../ai/test/lib/http"
+import { sseEvents } from "../../ai/test/lib/sse"
 
 const emptyCodeMode = `${CodeModeInstructions.render({ total: 0, namespaces: [] })}\n\n`
 type ToolBarrier = {
@@ -8160,6 +8161,199 @@ describe("SessionRunnerLLM", () => {
     yield* Fiber.join(run)
     expect(s.requests).toHaveLength(2)
   })
+
+  const recoveryRoute = (name: string) =>
+    LanguageModel.make({
+      id: "claude-opus-5-5",
+      provider: "anthropic",
+      api: AnthropicMessages.api.with({ baseURL: `https://${name}.invalid/v1` }),
+      options: { http: { headers: { "x-api-key": "fixture" }, timeout: { headers: 10_000, total: 20_000 } } },
+    })
+  const recoveryResponse = (input: HandlerInput, result: "limited" | "ok" | "tool" | "partial") => {
+    if (result === "limited")
+      return input.respond(JSON.stringify({ error: { type: "rate_limit_error", message: "Cooling" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "3600" },
+      })
+    const tool = result === "tool"
+    return input.respond(sseEvents(
+      { type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+      {
+        type: "content_block_start", index: 0,
+        content_block: tool ? { type: "tool_use", id: "call_1", name: "echo" } : { type: "text", text: "" },
+      },
+      {
+        type: "content_block_delta", index: 0,
+        delta: tool ? { type: "input_json_delta", partial_json: '{"text":"held"}' } : { type: "text_delta", text: "ok" },
+      },
+      { type: "content_block_stop", index: 0 },
+      ...(result === "partial" ? [] : [
+        { type: "message_delta", delta: { stop_reason: tool ? "tool_use" : "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ]),
+    ), { headers: { "content-type": "text/event-stream" } })
+  }
+
+  for (const outcome of [
+    "success", "limited", "interrupt", "credential", "endpoint", "prefix", "cancel-gate",
+    "hook-timeout", "late-budget", "late-budget-no-hook",
+  ] as const)
+    scenario(`a second session recovers the same authenticated Messages route: ${outcome}`, function* (s) {
+      s.currentModel = recoveryRoute(outcome)
+      const budget = outcome === "late-budget" || outcome === "late-budget-no-hook"
+      // Unknown limits are allowed without a policy, but must block immediately once it is enabled.
+      if (budget) s.currentModel = LanguageModel.update(s.currentModel, { id: unknownContextModel.id })
+      const calls: string[] = []
+      const mismatch = budget || ["credential", "endpoint", "prefix", "cancel-gate", "hook-timeout"].includes(outcome)
+      const hooks = yield* PluginHooks.Service
+      let models = 0
+      let requests = 0
+      if (mismatch) {
+        yield* hooks.register("session", "model.request", (event) =>
+          Effect.sync(() => {
+            if (++models >= 3 && (outcome === "endpoint" || outcome === "hook-timeout" || budget))
+              event.baseURL = "https://changed.invalid/v1"
+          }),
+        )
+        if (outcome !== "late-budget-no-hook")
+          yield* hooks.register("session", "http.request", (event) =>
+            Effect.gen(function* () {
+              if (++requests !== 3) return
+              if (outcome === "hook-timeout") return yield* Effect.never
+              if (outcome === "credential" || outcome === "cancel-gate") event.request.headers.set("x-api-key", "changed")
+            }),
+          )
+      }
+      const http = handlerLayer((input) =>
+        Effect.sync(() => {
+          calls.push(input.request.headers["x-opencode-session-id"])
+          if (calls.length === 3 && outcome === "credential") expect(input.request.headers["x-api-key"]).toBe("changed")
+          if (calls.length === 3 && (outcome === "endpoint" || outcome === "hook-timeout"))
+            expect(input.request.url).toContain("changed.invalid")
+          if (calls.length === 3 && outcome === "prefix") expect(input.text).toContain("defence/claude-opus-5-5")
+          return recoveryResponse(input, calls.length === 1 || (calls.length === 3 && outcome === "limited") ? "limited" : "ok")
+        }),
+      )
+      yield* Effect.gen(function* () {
+        s.nativeClient = yield* AI.Service
+        yield* insertSession(otherSessionID)
+        yield* s.admit("Sleeping")
+        yield* s.session.prompt({ sessionID: otherSessionID, text: "Healthy", resume: false })
+        const scheduled = yield* subscribeRetries(s)
+        const run = yield* s.resume.pipe(Effect.forkChild)
+        const assistant = yield* Queue.take(scheduled)
+        const initial = requireAssistant(yield* s.context).retry!
+        expect(initial.attempt).toBe(2)
+        expect(DateTime.toEpochMillis(initial.at)).toBe(900_000)
+        yield* s.session.resume(otherSessionID)
+        expect(yield* Queue.take(scheduled)).toBe(assistant)
+        const revised = requireAssistant(yield* s.context).retry
+        expect(revised?.attempt).toBe(2)
+        expect(DateTime.toEpochMillis(revised!.at)).toBeLessThan(2_000)
+        if (outcome === "prefix") s.currentModel = LanguageModel.update(s.currentModel, { id: "defence/claude-opus-5-5" })
+        if (outcome === "hook-timeout") {
+          yield* TestClock.adjust("12 seconds")
+          expect(yield* Queue.take(scheduled)).toBe(assistant)
+          const retry = requireAssistant(yield* s.context).retry!
+          expect(retry.attempt).toBe(3)
+          expect(DateTime.toEpochMillis(retry.at)).toBe(900_000)
+          yield* TestClock.adjust("887999 millis")
+          expect([models, requests]).toEqual([3, 3])
+          expect(calls).toEqual([sessionID, otherSessionID])
+        } else if (mismatch) {
+          yield* TestClock.adjust("2 seconds")
+          expect(yield* Queue.take(scheduled)).toBe(assistant)
+          expect(requireAssistant(yield* s.context).retry).toEqual(initial)
+          if (budget)
+            yield* s.session.setContextBudget({ sessionID, contextBudget: { target: 80_000, maximum: 100_000 } })
+          yield* TestClock.adjust("897999 millis")
+          expect(calls).toEqual([sessionID, otherSessionID])
+          expect(requireAssistant(yield* s.context).retry).toEqual(initial)
+        }
+        if (budget) {
+          yield* TestClock.adjust("1 millis")
+          expect(Exit.isFailure(yield* Fiber.await(run))).toBe(true)
+          expect((yield* s.session.get(sessionID)).contextBudgetState?.blocked?.reason).toContain("unknown")
+          expect(calls).toEqual([sessionID, otherSessionID])
+        } else if (outcome === "interrupt" || outcome === "cancel-gate") {
+          yield* s.session.interrupt(sessionID)
+          yield* Fiber.await(run)
+          yield* TestClock.adjust("15 minutes")
+          expect(calls).toEqual([sessionID, otherSessionID])
+          expect(requireAssistant(yield* s.context).error?.type).toBe("aborted")
+        } else {
+          yield* TestClock.adjust(mismatch ? "1 millis" : "2 seconds")
+          if (outcome === "limited") {
+            expect(yield* Queue.take(scheduled)).toBe(assistant)
+            const retry = requireAssistant(yield* s.context).retry
+            expect(retry?.attempt).toBe(3)
+            expect(DateTime.toEpochMillis(retry!.at)).toBeGreaterThanOrEqual(900_000)
+            yield* s.session.interrupt(sessionID)
+            yield* Fiber.await(run)
+          } else {
+            yield* Fiber.join(run)
+            expect(requireAssistant(yield* s.context).finish).toBe("stop")
+          }
+          expect(calls).toEqual([sessionID, otherSessionID, sessionID])
+        }
+        if (outcome === "hook-timeout") expect([models, requests]).toEqual([4, 4])
+        else if (mismatch) expect([models, requests]).toEqual([3, outcome === "late-budget-no-hook" ? 0 : 3])
+        expect(requireAssistant(yield* s.context).retry).toBeUndefined()
+      }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(http))))
+    })
+
+  for (const result of ["tool", "partial"] as const)
+    scenario(`the next recovery wave follows stream settlement, not tool settlement: ${result}`, function* (s) {
+      s.currentModel = recoveryRoute(`stream-${result}`)
+      const tools = yield* s.blockTools()
+      const ids = Array.from({ length: 9 }, (_, n) => Session.ID.make(`ses_recovery_${n}`))
+      const attempts = new Map<string, number>()
+      const http = handlerLayer((input) =>
+        Effect.sync(() => {
+          const id = input.request.headers["x-opencode-session-id"]
+          const attempt = (attempts.get(id) ?? 0) + 1
+          attempts.set(id, attempt)
+          if (id === sessionID) return recoveryResponse(input, "ok")
+          if (attempt === 1 || (result === "partial" && attempt > 2)) return recoveryResponse(input, "limited")
+          return recoveryResponse(input, id === ids[0] && attempt === 2 ? result : "ok")
+        }),
+      )
+      yield* Effect.gen(function* () {
+        s.nativeClient = yield* AI.Service
+        const scheduled = yield* Queue.unbounded<Session.ID>()
+        yield* s.bus.subscribe(SessionEvent.RetryScheduled).pipe(
+          Stream.runForEach((event) => Queue.offer(scheduled, event.data.sessionID)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const runs = yield* Effect.forEach(ids, (id) =>
+          Effect.gen(function* () {
+            yield* insertSession(id)
+            yield* s.session.prompt({ sessionID: id, text: "Sleeping", resume: false })
+            const run = yield* s.session.resume(id).pipe(Effect.forkChild)
+            expect(yield* Queue.take(scheduled)).toBe(id)
+            return run
+          }),
+        )
+        yield* s.runPrompt("Healthy")
+        yield* TestClock.adjust("16 seconds")
+        for (const run of runs.slice(1, 8)) yield* Fiber.join(run)
+        yield* TestClock.adjust("24 seconds")
+        if (result === "tool") {
+          yield* tools.started
+          expect(runs[0].pollUnsafe()).toBeUndefined()
+          expect(attempts.get(ids[8])).toBe(2)
+          yield* tools.release
+          for (const run of runs) yield* Fiber.join(run)
+          expect(s.executions).toEqual(["held"])
+        } else {
+          expect(attempts.get(ids[0])).toBeGreaterThanOrEqual(2)
+          expect(attempts.get(ids[8])).toBe(1)
+          yield* s.session.interrupt(ids[0])
+          yield* s.session.interrupt(ids[8])
+          yield* Fiber.awaitAll(runs)
+        }
+      }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(http))))
+    })
 
   scenario("caps an excessive provider retry-after delay at fifteen minutes", function* (s) {
     yield* s.admit("Retry capped rate limit")

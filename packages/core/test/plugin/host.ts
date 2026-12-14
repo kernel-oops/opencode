@@ -189,6 +189,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
     },
     session: {
       activity: overrides.session?.activity ?? (() => Effect.die("unused session.activity")),
+      wakeRetries: overrides.session?.wakeRetries ?? (() => Effect.die("unused session.wakeRetries")),
       reviewRoot: overrides.session?.reviewRoot ?? (() => Effect.succeed({ complete: false })),
       reviewEvidence:
         overrides.session?.reviewEvidence ??

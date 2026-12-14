@@ -27,6 +27,7 @@ import { Mcp } from "../mcp/index.js"
 import { Session } from "../session.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { SessionReviewEvidence } from "../session/review-evidence.js"
+import { RetryRecovery } from "../session/runner/recovery.js"
 import { SessionStateCheckpoint } from "../session/state-checkpoint.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
@@ -690,6 +691,7 @@ export const make = Effect.fn("PluginHost.make")(function* (
     },
     session: {
       activity: (input) => activity.get(input.sessionID),
+      wakeRetries: (input) => RetryRecovery.signal(location, input),
       reviewRoot: (input) => SessionDelegation.reviewRoot(db, input.sessionID),
       reviewEvidence: (input) => SessionReviewEvidence.review(reviewEvidence, input),
       stateCheckpoint: {

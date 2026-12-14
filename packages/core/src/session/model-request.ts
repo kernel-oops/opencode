@@ -45,6 +45,7 @@ import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionModelTransport } from "./model-transport.js"
 import { SessionRunnerModel } from "./runner/model.js"
+import { RetryRecovery } from "./runner/recovery.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
@@ -80,6 +81,7 @@ export interface Prepared<Event = SessionRequest> {
   readonly event: Event
   readonly request: LLMRequest
   readonly options: StreamOptions
+  readonly retryRoute?: () => RetryRecovery.Route | undefined
   readonly budget?: SessionContextBudget.Assessment
   /** Compaction may reshape a prepared transcript; admission always sees the exact request being sent. */
   readonly admit?: (request: LLMRequest) => Effect.Effect<void, AIError>
@@ -100,6 +102,7 @@ export interface Input {
   readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
+  readonly retryDispatch?: <E = never>(route?: RetryRecovery.Route, admit?: Effect.Effect<void, E>) => Effect.Effect<void, E>
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
   readonly inputTokens?: { readonly measured: number; readonly estimated: number }
   readonly budgetBinding?: string
@@ -523,15 +526,19 @@ export const layer = Layer.effect(
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
         (yield* hooks.has("session", "http.response", model.ref.providerID))
+      let retryRoute: RetryRecovery.Route | undefined
       const http: StreamOptions["http"] = (req, handler) =>
         Effect.gen(function* () {
+          retryRoute = undefined
           // The policy may have been enabled since preparation. Keep the unbudgeted/no-hook
           // path to one current-policy lookup without decoding or rebuilding its body.
           if (!hasHttpHooks) {
-            yield* admit(sending, () => Effect.gen(function* () {
+            const check = admit(sending, () => Effect.gen(function* () {
               const request = yield* HttpClientRequest.toWeb(req)
               return yield* Effect.tryPromise(() => request.clone().text())
             }))
+            if (kind === "primary") retryRoute = RetryRecovery.route(model.ref.providerID, sending, req)
+            yield* input.retryDispatch ? input.retryDispatch(retryRoute, check) : check
             return yield* handler(req)
           }
           const request = yield* HttpClientRequest.toWeb(req)
@@ -539,9 +546,15 @@ export const layer = Layer.effect(
           const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
             hooks
               .trigger("session", "http.response", { ...scope, request: before.request, response })
-              .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
+              .pipe(Effect.map((after) => {
+                if (after.response !== response) retryRoute = undefined
+                return HttpClientResponse.fromWeb(sent, after.response)
+              }))
           // A hook that answered the request itself sends nothing to the provider, so there is nothing to admit.
-          if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
+          if (before.response) {
+            if (input.retryDispatch) yield* input.retryDispatch()
+            return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
+          }
           // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
           // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
           const sent =
@@ -554,7 +567,11 @@ export const layer = Layer.effect(
                     before.request.headers.get("content-type") ?? undefined,
                   )
                 : HttpClientRequest.fromWeb(before.request)
-          yield* admit(sending, () => Effect.tryPromise(() => before.request.clone().text()))
+          const check = admit(sending, () => Effect.tryPromise(() => before.request.clone().text()))
+          // A replaced request may carry a different upstream model in its body.
+          if (kind === "primary" && before.request === request)
+            retryRoute = RetryRecovery.route(model.ref.providerID, sending, sent)
+          yield* input.retryDispatch ? input.retryDispatch(retryRoute, check) : check
           const res = yield* handler(sent)
           const response = new Response(
             [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
@@ -596,6 +613,7 @@ export const layer = Layer.effect(
         event: shaped,
         request,
         options: { http, ...(webSocket ? { webSocket } : {}) },
+        retryRoute: () => retryRoute,
         admit: (candidate: LLMRequest) => admit(candidate),
         ...(session.contextBudget
           ? {

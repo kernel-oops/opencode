@@ -8,7 +8,7 @@ import {
   type LLMRequest,
   type ToolCall,
 } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
+import { Api, RequestExecutor } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -64,6 +64,8 @@ interface Input {
   readonly prepared: Omit<SessionModelRequest.Prepared, "event">
   /** Set when this attempt runs because an earlier one in the step scheduled a retry. */
   readonly retryAttempt?: number
+  readonly interruptBackoff?: Effect.Effect<void>
+  readonly providerSettled?: (success: boolean) => Effect.Effect<void>
   readonly retry: (
     cause: AIError,
     error: SessionError.Error,
@@ -195,7 +197,7 @@ export const make = Effect.gen(function* () {
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const guarded = yield* gate.guard(
-          providerStream.pipe(
+          (input.interruptBackoff ? RequestExecutor.withBackoff(providerStream) : providerStream).pipe(
             Effect.onExit(() => gate.finish),
             Effect.forkScoped,
           ),
@@ -205,12 +207,25 @@ export const make = Effect.gen(function* () {
         const awaited = yield* restore(Fiber.await(model)).pipe(Effect.exit)
         if (Exit.isFailure(awaited)) yield* Fiber.interrupt(model)
         const stream = Exit.isSuccess(awaited) ? awaited.value : awaited
+        // Only a complete stream is evidence. Do not hold the wave behind a tool waiting for permission.
+        const result = publisher.record()
+        const finish = result.finish?.finish
+        if (input.providerSettled)
+          yield* input.providerSettled(
+            Exit.isSuccess(stream) && result.outputStarted && !result.providerFailed && !result.failure &&
+              (finish === "stop" || finish === "length" || finish === "tool-calls"),
+          )
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
         if (streamFailure instanceof SessionContextBudget.TargetReached && !publisher.hasStarted())
           return Outcome.BudgetTarget({ assessment: streamFailure.assessment })
         const streamDefect =
           Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)
+        // The previous attempt already owns a durable assistant. Don't wait for a new snapshot just to abort it.
+        if (Exit.isFailure(stream) && streamInterrupted && !publisher.hasStarted() && input.interruptBackoff) {
+          yield* input.interruptBackoff
+          return yield* Effect.failCause(stream.cause)
+        }
         // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
         if (
           Exit.isFailure(stream) &&

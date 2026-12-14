@@ -36,6 +36,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { RetryRecovery } from "./recovery.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -289,6 +290,9 @@ const layer = Layer.effect(
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+      const interruptRetry = Effect.suspend(() =>
+        interruption?.() === "shutdown" ? Effect.void : settleAssistant(sessionID, assistantMessageID).pipe(Effect.asVoid),
+      )
       let initial: SessionContext.Loaded | undefined = first
       let initialSteering: SessionInbox.SteeringGate | undefined = firstSteering
       let recoverOverflow = true
@@ -402,6 +406,7 @@ const layer = Layer.effect(
             // Keep tool definitions on the final Step to preserve the provider's cached prefix.
             toolChoice: stepLimitReached ? "none" : undefined,
             webSocket: "session",
+            retryDispatch: retry.selected() ? retry.dispatch : undefined,
             inputTokens: estimate,
             budgetBinding: binding.digest,
             reasoning: loaded.session.contextBudget ? SessionBudgetReasoning.capture(loaded) : undefined,
@@ -440,6 +445,9 @@ const layer = Layer.effect(
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
+        // Only the native Messages transport guarantees the final, authenticated HTTP gate below.
+        if (retry.selected() && !RetryRecovery.native(prepared.request))
+          yield* retry.dispatch().pipe(Effect.onInterrupt(() => interruptRetry))
         const outcome = yield* steps
           .attempt({
             steering,
@@ -456,6 +464,8 @@ const layer = Layer.effect(
             prepared,
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
             retryAttempt,
+            interruptBackoff: retry.selected() ? interruptRetry : undefined,
+            providerSettled: (success) => retry.settle(success ? prepared.retryRoute?.() : undefined),
             retry: (cause, error, proposed) =>
               retry.decide({
                 cause,
@@ -483,6 +493,9 @@ const layer = Layer.effect(
             Effect.ensuring(steering.finish),
             Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd),
           )
+        const route = prepared.retryRoute?.()
+        // An invalidated steering gate may have stopped the attempt before it acquired a stream.
+        yield* retry.settle()
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           BudgetTarget: Effect.fnUntraced(function* (outcome) {
@@ -516,14 +529,11 @@ const layer = Layer.effect(
                 decision: outcome.decision,
                 error: outcome.error,
                 assistantMessageID,
+                route,
+                location: loaded.session.location,
+                freshAssistant: outcome.freshAssistant,
               })
-              .pipe(
-                Effect.onInterrupt(() =>
-                  outcome.freshAssistant || interruption?.() === "shutdown"
-                    ? Effect.void
-                    : settleAssistant(sessionID, assistantMessageID),
-                ),
-              )
+              .pipe(Effect.onInterrupt(() => (outcome.freshAssistant ? Effect.void : interruptRetry)))
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
           }),
           OutputLimit: continueOutputLimit,
