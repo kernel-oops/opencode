@@ -19,6 +19,7 @@ import { SessionSchema } from "@opencode/core/session/schema"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { fromPromise } from "@opencode/plugin/promise/adapter"
 import { testEffect } from "./lib/effect"
+import { trackSleeps } from "./lib/clock"
 import { PluginTestLayer } from "./plugin/fixture"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
@@ -149,6 +150,42 @@ for (const scenario of [
     }),
   )
 }
+
+it.effect("arms the reload warning before setup and teardown, and cancels it even on interruption", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const sleeps = yield* trackSleeps
+    const activate = (pluginsToLoad: Plugin.Generation[]) =>
+      plugins.activate(pluginsToLoad).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
+    const pending: number[] = []
+    const record = Effect.sync(() => pending.push(sleeps.pending()))
+    yield* activate([
+      {
+        id: "fast",
+        revision: "1",
+        effect: () => record.pipe(Effect.andThen(Effect.addFinalizer(() => record))),
+      },
+    ])
+    expect(sleeps.pending()).toBe(0)
+    yield* activate([])
+    expect(pending).toEqual([1, 1])
+    expect(sleeps.pending()).toBe(0)
+
+    const started = yield* Deferred.make<void>()
+    const loading = yield* activate([
+      {
+        id: "blocked",
+        revision: "1",
+        effect: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      },
+    ]).pipe(Effect.forkChild)
+    yield* Deferred.await(started)
+    expect(sleeps.pending()).toBe(1)
+    yield* Fiber.interrupt(loading)
+    expect(sleeps.pending()).toBe(0)
+    expect(sleeps.total()).toBe(3)
+  }),
+)
 
 it.effect("updates inventory metadata without restarting an unchanged generation", () =>
   Effect.gen(function* () {

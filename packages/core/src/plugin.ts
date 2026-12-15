@@ -325,17 +325,20 @@ const SLOW_PLUGIN = "10 seconds"
 const reportSlow = <A, E, R>(phase: "loading" | "unloading", id: string, effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const started = Date.now()
-    const warning = yield* Effect.sleep(SLOW_PLUGIN).pipe(
+    const startWarning = Effect.sleep(SLOW_PLUGIN).pipe(
       Effect.andThen(
         Effect.logWarning("plugin is holding up a plugin reload; sessions in this location wait for it", {
           "plugin.id": id,
           phase,
         }),
       ),
-      Effect.forkDetach,
+      // Fast plugins would otherwise queue already-cancelled starts on the activation dispatcher.
+      Effect.forkDetach({ startImmediately: true }),
     )
-    return yield* effect.pipe(
-      Effect.ensuring(
+    return yield* Effect.acquireUseRelease(
+      startWarning,
+      () => effect,
+      (warning) =>
         Fiber.interrupt(warning).pipe(
           Effect.andThen(
             Effect.suspend(() =>
@@ -345,7 +348,6 @@ const reportSlow = <A, E, R>(phase: "loading" | "unloading", id: string, effect:
             ),
           ),
         ),
-      ),
     )
   })
 
