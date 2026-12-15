@@ -96,6 +96,17 @@ export function createSessionGallery(
   return createMemo<readonly MediaItem[]>((previous) => keepMediaItems(previous, items()), [])
 }
 
+/** Queued prompts keep their original ID even when delivered later in the transcript. */
+export function messagesBeforeRevert(
+  messages: readonly SessionMessageInfo[],
+  revert: string | undefined,
+  missing: readonly SessionMessageInfo[] = messages,
+) {
+  if (!revert) return messages
+  const index = messages.findIndex((message) => message.id === revert)
+  return index === -1 ? missing : messages.slice(0, index)
+}
+
 /** The messages whose media the transcript shows: with rich media, all but the reverted and queued ones it hides. */
 export function galleryMessages(
   messages: readonly SessionMessageInfo[],
@@ -104,9 +115,8 @@ export function galleryMessages(
   queued: readonly { id: string }[],
 ) {
   if (!richMedia) return []
-  return messages.filter(
-    (message) => !queued.some((item) => item.id === message.id) && (!revert || message.id < revert),
-  )
+  // The newest page can lie entirely after a revert that hasn't loaded yet.
+  return messagesBeforeRevert(messages, revert, []).filter((message) => !queued.some((item) => item.id === message.id))
 }
 
 /** Whether a gallery item lies under part `part` of message `id`: a `text:<n>`'s videos, a `tool:<id>`'s files, `file`s. */

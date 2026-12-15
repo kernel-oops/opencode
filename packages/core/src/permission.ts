@@ -89,6 +89,11 @@ export const Unattended = Context.Reference<Permission.Ruleset | undefined>("@op
   defaultValue: () => undefined,
 })
 
+/** Captured tool restrictions can narrow, never replace, the live permission check. */
+export const ToolPolicy = Context.Reference<PermissionPolicy.Policy>("@opencode/Permission/ToolPolicy", {
+  defaultValue: () => PermissionPolicy.empty,
+})
+
 export class DeclinedError extends Schema.TaggedError<DeclinedError>()("Permission.DeclinedError", {}) {}
 
 export class CorrectedError extends Schema.TaggedError<CorrectedError>()("Permission.CorrectedError", {
@@ -237,6 +242,11 @@ export interface Interface {
   readonly close: Effect.Effect<void>
   readonly ask: (input: AssertInput) => Effect.Effect<AskResult, SessionErrors.NotFoundError | AlreadyExistsError>
   readonly assert: (input: AssertInput) => Effect.Effect<void, Error | SessionErrors.NotFoundError>
+  /** Assert aliases once, then recheck their shared authority without asking again at the point of use. */
+  readonly assertTogether: (
+    input: Omit<AssertInput, "action">,
+    actions: readonly string[],
+  ) => Effect.Effect<Effect.Effect<void, ReviewStaleError | SessionErrors.NotFoundError>, Error | SessionErrors.NotFoundError>
   readonly reply: (input: ReplyInput, nativeClient?: boolean) => Effect.Effect<void, NotFoundError | InvalidReplyError>
   /** Fails only when the rules deny the request; never asks the user. */
   readonly assertNotDenied: (input: AssertInput) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
@@ -890,6 +900,37 @@ const layer = Layer.effect(
       }),
     )
 
+    const assertTogether: Interface["assertTogether"] = Effect.fn("Permission.assertTogether")(
+      function* (input, actions) {
+        const requests = actions.map((action) => ({ ...input, action }))
+        // Replaying evaluateInput would invoke reviewers again. Bind both decisions to the same policy inputs instead.
+        const stamp = Effect.gen(function* () {
+          const ceilings = yield* Effect.forEach(requests, sourcePolicy)
+          const context = yield* reviewContext(input.sessionID)
+          const managed = ManagedPolicy.statements(yield* config.entries())
+          const saved = yield* savedRules()
+          const rules = yield* configured(input.sessionID, input.agent)
+          if (closed || !context.complete)
+            return yield* new ReviewStaleError({ reasons: ["permissionAuthorityUnavailable"] })
+          const denied =
+            ceilings.some((ceiling) => ceiling.denied) ||
+            requests.some(
+              (request) =>
+                refusal(request, rules.layered) ||
+                ManagedPolicy.toolPolicy(managed, request, options)?.effect === "deny",
+            )
+          return { denied, policy: JSON.stringify([ceilings, context.root, managed, saved, rules, hooks.revision()]) }
+        })
+        const before = yield* stamp
+        for (const request of requests) yield* assert(request)
+        return Effect.gen(function* () {
+          const current = yield* stamp
+          if (before.denied || current.denied || current.policy !== before.policy)
+            return yield* new ReviewStaleError({ reasons: ["permissionAuthorityChanged"] })
+        })
+      },
+    )
+
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (input: AssertInput) {
       const result = yield* evaluateInput(input)
       if (result.effect !== "deny") return
@@ -1016,7 +1057,7 @@ const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
+    return Service.of({ ask, assert, assertTogether, assertNotDenied, allows, reply, get, forSession, list, nested, close })
   }),
 )
 

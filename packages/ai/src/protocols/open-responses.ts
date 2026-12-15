@@ -1423,10 +1423,11 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     }
     events.push(...pending.events)
   }
-  const reason = mapFinishReason(event, current.hasFunctionCall)
+  // A token limit on a structured refusal must not trigger automatic continuation.
+  const reason = current.lifecycle.refused ? "content-filter" : mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
     reason,
-    raw: event.response?.incomplete_details?.reason,
+    raw: event.response?.incomplete_details?.reason ?? (current.lifecycle.refused ? "refusal" : undefined),
     ...(reason === "content-filter" ? { detail: contentFilterCategory(event.response?.content_filters) } : {}),
     // Copilot reports its billing on the terminal event, beside `response`.
     usage: mapUsage(event.response?.usage, current.metadataKey, event, event.response),

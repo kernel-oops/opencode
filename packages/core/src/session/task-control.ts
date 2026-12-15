@@ -3,7 +3,11 @@ export * as SessionTaskControl from "./task-control.js"
 import { Context, Effect, Layer } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionTask } from "@opencode/schema/session-task"
+import { Bus } from "../bus.js"
+import { Database } from "../database/database.js"
 import { Job } from "../job.js"
+import { Permission } from "../permission.js"
+import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
@@ -44,7 +48,8 @@ export interface Interface {
   readonly cancelOne: (
     parentSessionID: SessionSchema.ID,
     childSessionID: SessionSchema.ID,
-  ) => Effect.Effect<CancelOneResult, NotFoundError>
+    authorise?: (targets: SessionSchema.ID[]) => ReturnType<Permission.Interface["assertTogether"]>,
+  ) => Effect.Effect<CancelOneResult, NotFoundError | Permission.Error>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionTaskControl") {}
@@ -53,6 +58,8 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const jobs = yield* Job.Service
+    const bus = yield* Bus.Service
+    const { db } = yield* Database.Service
     const execution = yield* SessionExecution.Service
     const store = yield* SessionStore.Service
     const instances = yield* Instance.Service
@@ -111,8 +118,10 @@ const layer = Layer.effect(
       return found
     })
 
-    const stopShells = Effect.fnUntraced(function* (entries: Effect.Success<ReturnType<typeof shells>>) {
-      const all = yield* jobs.list
+    const stopShells = Effect.fnUntraced(function* (
+      entries: Effect.Success<ReturnType<typeof shells>>,
+      all: readonly Job.Listed[],
+    ) {
       return yield* Effect.forEach(entries, (entry) =>
         Effect.gen(function* () {
           const job = all.find((job) => job.recovery?.kind === "shell" && job.recovery.shellID === entry.info.id)
@@ -175,11 +184,13 @@ const layer = Layer.effect(
       return ResumeResult.make({ resumed: paused })
     })
 
-    const cancel = Effect.fnUntraced(function* (sessions: Array<SessionSchema.Info>) {
-      const all = yield* jobs.list
-      const runningShells = yield* shells(sessions)
+    const cancel = Effect.fnUntraced(function* (
+      sessions: Array<SessionSchema.Info>,
+      runningShells: Effect.Success<ReturnType<typeof shells>>,
+      all: readonly Job.Listed[],
+    ) {
       // Silence shell completions before interrupting their owner could settle foreground calls.
-      const stoppedShells = yield* stopShells(runningShells)
+      const stoppedShells = yield* stopShells(runningShells, all)
       const cancelled: Array<SessionSchema.ID> = []
       // Depth first, with suppression before interruption can settle a job's notification.
       for (const session of sessions) {
@@ -194,27 +205,86 @@ const layer = Layer.effect(
 
     const stopAll: Interface["stopAll"] = Effect.fn("SessionTaskControl.stopAll")(function* (sessionID) {
       const session = yield* get(sessionID)
-      const result = yield* cancel(yield* tree(sessionID))
+      const descendants = yield* tree(sessionID)
+      const result = yield* cancel(descendants, yield* shells(descendants), yield* jobs.list)
       const ownShells = yield* shells([session])
-      const stoppedShells = [...result.stoppedShells, ...(yield* stopShells(ownShells))]
+      const stoppedShells = [...result.stoppedShells, ...(yield* stopShells(ownShells, yield* jobs.list))]
       const interrupted = yield* execution.interrupt(sessionID)
       yield* recordStops(ownShells)
       return StopAllResult.make({ interrupted, cancelled: result.cancelled, stoppedShells })
     })
 
-    const cancelOne: Interface["cancelOne"] = Effect.fn("SessionTaskControl.cancelOne")(
-      function* (parentSessionID, childSessionID) {
-        yield* get(parentSessionID)
-        const owned = yield* tree(parentSessionID)
-        const child = owned.find((session) => session.id === childSessionID)
-        if (!child) return CancelOneResult.make({ owned: false, cancelled: [], stoppedShells: [] })
-        const result = yield* cancel([
-          ...(yield* tree(childSessionID, new Set([parentSessionID, childSessionID]))),
-          child,
-        ])
-        return CancelOneResult.make({ owned: true, ...result })
-      },
-    )
+    // Read only the path to the caller and the target subtree, in one consistent view. Never hold a transaction over an ask.
+    const cancellationScope = (parentID: SessionSchema.ID, targetID: SessionSchema.ID) =>
+      db
+        .transaction(() =>
+          Effect.gen(function* () {
+            if (targetID === parentID) return
+            const child = yield* store.get(targetID)
+            if (!child) return
+            const path = [child]
+            const ids = new Set([child.id])
+            let cursor = child
+            while (cursor.id !== parentID) {
+              if (!cursor.parentID || ids.has(cursor.parentID)) return
+              const parent = yield* store.get(cursor.parentID)
+              if (!parent) return
+              path.push(parent)
+              ids.add(parent.id)
+              cursor = parent
+            }
+            const descendants = yield* tree(child.id, ids)
+            const stamp = JSON.stringify(
+              [...path, ...descendants]
+                .sort((a, b) => a.id.localeCompare(b.id))
+                .map((item) => [
+                  item.id,
+                  item.parentID,
+                  item.time.created,
+                  item.projectID,
+                  item.location,
+                  item.subpath,
+                  item.agent,
+                  item.permissions,
+                ]),
+            )
+            return { ids, stamp, targets: [...descendants, child] }
+          }),
+        )
+        .pipe(Effect.orDie)
+
+    const cancelOne: Interface["cancelOne"] = Effect.fn("SessionTaskControl.cancelOne")(function* (
+      parentSessionID,
+      childSessionID,
+      authorise,
+    ) {
+      yield* get(parentSessionID)
+      const scope = yield* cancellationScope(parentSessionID, childSessionID)
+      if (!scope) return CancelOneResult.make({ owned: false, cancelled: [], stoppedShells: [] })
+      // A replacement can have the same ID, parent and creation millisecond.
+      let deleted = false
+      yield* Effect.acquireRelease(
+        bus.listen((event) =>
+          Effect.sync(() => {
+            if (
+              event.type === SessionEvent.Deleted.type &&
+              scope.ids.has((event as SessionEvent.Deleted).data.sessionID)
+            )
+              deleted = true
+          }),
+        ),
+        (unsubscribe) => unsubscribe,
+      )
+      const verify = authorise ? yield* authorise(scope.targets.map((session) => session.id)) : Effect.void
+      const runningShells = yield* shells(scope.targets)
+      yield* verify
+      const all = yield* jobs.list
+      const current = yield* cancellationScope(parentSessionID, childSessionID)
+      if (deleted || current?.stamp !== scope.stamp)
+        return yield* new Permission.ReviewStaleError({ reasons: ["cancellationScopeChanged"] })
+      const result = yield* cancel(current.targets, runningShells, all)
+      return CancelOneResult.make({ owned: true, ...result })
+    }, Effect.scoped)
 
     return Service.of({ status, stopResponse, resume, stopAll, cancelOne })
   }),
@@ -223,5 +293,5 @@ const layer = Layer.effect(
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [Job.node, SessionExecution.node, SessionStore.node, Instance.node, Session.node],
+  deps: [Job.node, Bus.node, Database.node, SessionExecution.node, SessionStore.node, Instance.node, Session.node],
 })

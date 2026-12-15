@@ -628,12 +628,13 @@ const layer = Layer.effect(
             catalogs.clear()
           }
           const hidden = options?.tools?.hidden
+          const hideCancellation = PermissionPolicy.cancellationActions.some((id) => hidden?.has(id))
           const keepDirect = options?.tools?.direct
           const direct = new Map<string, Tool.Info>()
           const codemodeEntries: Array<[string, Tool.Info]> = []
           for (const [name, tool] of data.tools) {
             if (hidden?.has(name)) continue
-            if (name === "opencode_session_interrupt" && hidden?.has("task_cancel")) continue
+            if (hideCancellation && PermissionPolicy.cancellationActions.includes(name)) continue
             if (denied(policy, tool)) continue
             if (codeModeEnabled && defaultCodeMode(tool) && !keepDirect?.has(name)) {
               codemodeEntries.push([name, tool])
@@ -756,7 +757,7 @@ const layer = Layer.effect(
               return yield* new Tool.Error({
                 message: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
               })
-            }),
+            }, Effect.provideService(Permission.ToolPolicy, policy)),
             ...(codemode === undefined
               ? {}
               : {
@@ -782,6 +783,7 @@ const layer = Layer.effect(
                         toResult,
                         Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
                         Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                        Effect.provideService(Permission.ToolPolicy, policy),
                       )
                       // The job that runs this wait is outside the session's services, so hand it the version this
                       // snapshot was checked against instead of letting it resolve one from its own context.
@@ -834,7 +836,7 @@ const layer = Layer.effect(
               Effect.map((index) => Tool.CallID.make(`call_${input.context.messageID}_${index}`)),
             ),
           ),
-        )
+        ).pipe(Effect.provideService(Permission.ToolPolicy, input.policy))
       }),
       discard: Effect.fn("Tool.discard")(function* (input) {
         const data = state.get()
@@ -902,10 +904,11 @@ function commit(editor: Data, id: string, input: RegisteredTool) {
   editor.definitions.set(id, registered.success)
 }
 
-// The agent interrupt alias must honour both its own deny and task_cancel's, including unattended Code Mode.
+// Keep cancellation aliases together in discovery. Their leaves check the actual target IDs.
 const denied = (policy: PermissionPolicy.Policy, tool: RegisteredTool) =>
   PermissionPolicy.isActionDenied(policy, tool.options?.permission ?? tool.id) ||
-  (tool.id === "opencode_session_interrupt" && PermissionPolicy.isActionDenied(policy, tool.id))
+  (PermissionPolicy.cancellationActions.includes(tool.id) &&
+    PermissionPolicy.cancellationActions.some((action) => PermissionPolicy.isActionDenied(policy, action)))
 
 function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>) {
   for (const path of paths) {

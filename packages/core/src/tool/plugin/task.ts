@@ -2,7 +2,9 @@ export * as TaskTool from "./task.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Tool } from "@opencode/schema/tool"
 import { Effect, Schema } from "effect"
+import { Permission } from "../../permission.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SessionTaskControl } from "../../session/task-control.js"
 
@@ -20,10 +22,35 @@ const CancelInput = Schema.Struct({
   }),
 })
 
+export const cancel = (
+  tasks: SessionTaskControl.Interface,
+  permission: Permission.Interface,
+  context: Tool.Context,
+  target: SessionSchema.ID,
+) =>
+  tasks.cancelOne(context.sessionID, target, (resources) =>
+    Effect.gen(function* () {
+      const policy = yield* Permission.ToolPolicy
+      for (const action of Permission.Policy.cancellationActions) {
+        if (Permission.Policy.evaluateAll(policy, action, resources) === "deny")
+          return yield* new Permission.BlockedError({
+            permission: action,
+            resources,
+            rules: Permission.Policy.relevant(policy, action),
+          })
+      }
+      return yield* permission.assertTogether(
+        { resources, ...Permission.invocation(context) },
+        Permission.Policy.cancellationActions,
+      )
+    }),
+  )
+
 export const Plugin = {
   id: "opencode.tool.task",
   effect: Effect.fn("TaskTool.Plugin")(function* (ctx: Context) {
     const tasks = yield* SessionTaskControl.Service
+    const permission = yield* Permission.Service
 
     yield* ctx.tool
       .transform((editor) => {
@@ -81,7 +108,7 @@ export const Plugin = {
           input: CancelInput,
           output: SessionTaskControl.CancelOneResult,
           execute: (input, context) =>
-            tasks.cancelOne(context.sessionID, input.sessionID).pipe(
+            cancel(tasks, permission, context, input.sessionID).pipe(
               Effect.mapError((error) => new ToolFailure({ message: "Unable to cancel task", error })),
               Effect.flatMap((result) =>
                 result.owned

@@ -161,7 +161,8 @@ const resolveCapabilities = Effect.fnUntraced(function* (scanned: ProgramScan) {
       const tool = selected.get(path)
       if (!tool) return yield* Effect.fail({ path })
       actions.add(tool.options?.permission ?? tool.id)
-      if (tool.id === "opencode_session_interrupt") actions.add(tool.id)
+      if (Permission.Policy.cancellationActions.includes(tool.id))
+        for (const action of Permission.Policy.cancellationActions) actions.add(action)
     }
   }
   for (const action of scanned.actions) actions.add(action)

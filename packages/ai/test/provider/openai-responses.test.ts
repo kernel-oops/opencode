@@ -2990,6 +2990,27 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("does not continue a structured refusal cut short by a token limit", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", content: [] } },
+              { type: "response.refusal.delta", output_index: 0, content_index: 0, item_id: "msg_1", delta: "No." },
+              {
+                type: "response.incomplete",
+                response: { id: "resp_1", incomplete_details: { reason: "max_output_tokens" } },
+              },
+            ),
+          ),
+        ),
+      )
+      expect(response.text).toBe("No.")
+      expect(response.finish).toEqual({ reason: "content-filter", raw: "max_output_tokens" })
+    }),
+  )
+
   it.effect("maps incomplete response reasons", () =>
     Effect.gen(function* () {
       const generate = (incompleteDetails: object) =>

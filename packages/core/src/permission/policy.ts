@@ -9,6 +9,9 @@ import { Wildcard } from "../util/wildcard.js"
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
+/** Both names operate on the same persisted subtree and share permission ceilings. */
+export const cancellationActions: readonly string[] = ["task_cancel", "opencode_session_interrupt"]
+
 export interface EvaluateOptions {
   /** Whether unprefixed and `local:` file paths in the current Location ignore case by default. */
   readonly caseInsensitive?: boolean

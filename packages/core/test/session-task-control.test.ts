@@ -23,7 +23,10 @@ import { Shell } from "@opencode/core/shell"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { Tool } from "@opencode/core/tool"
 import { SessionInterruptTool } from "@opencode/core/tool/plugin/session-interrupt"
+import { TaskTool } from "@opencode/core/tool/plugin/task"
+import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
+import { permissionLayer } from "./lib/permission"
 import { codeModeListings, registerToolPlugin, toolIdentity, toolNodeReplacements } from "./lib/tool"
 import { SessionTable } from "@opencode/core/session/sql"
 import { tmpdir } from "./fixture/tmpdir"
@@ -87,6 +90,7 @@ const it = testEffect(
       SessionStore.node,
       SessionExecution.node,
       SessionTaskControl.node,
+      Permission.node,
       Tool.node,
       Instance.node,
       LocationServiceMap.node,
@@ -96,7 +100,7 @@ const it = testEffect(
       Instance.node.replace(instanceNode),
       Global.node.replace(tempGlobalLayer),
       offlineModels,
-      ...toolNodeReplacements(),
+      ...toolNodeReplacements(permissionLayer({ assert: () => Effect.void, assertTogether: () => Effect.succeed(Effect.void) })),
     ],
   ),
 )
@@ -114,6 +118,7 @@ describe("SessionTaskControl", () => {
         const sessions = yield* Session.Service
         const tools = yield* Tool.Service
         yield* registerToolPlugin(SessionInterruptTool.Plugin)
+        yield* registerToolPlugin(TaskTool.Plugin)
         const parent = yield* sessions.create({ location: Location.Ref.make({ directory: AbsolutePath.make(dir) }) })
         const child = yield* sessions.create({ parentID: parent.id })
         const nested = yield* sessions.create({ parentID: child.id })
@@ -122,6 +127,11 @@ describe("SessionTaskControl", () => {
         const snapshot = yield* tools.snapshot()
         const paths = (s: Tool.Snapshot) => s.codeModeCatalog ? codeModeListings(s.codeModeCatalog).map((entry) => entry.path) : []
         const code = (target: Session.ID) => `return await tools.opencode.session.interrupt({sessionID: ${JSON.stringify(target)}})`
+        const native = (s: Tool.Snapshot, target: Session.ID) => s.execute({
+          ...toolIdentity,
+          sessionID: parent.id,
+          call: { type: "tool-call", id: "call-native", name: "task_cancel", input: { sessionID: target } },
+        }).pipe(Effect.isSuccess)
         const run = (s: Tool.Snapshot, caller: Session.ID, target: Session.ID) => s.execute({
           ...toolIdentity,
           sessionID: caller,
@@ -134,16 +144,27 @@ describe("SessionTaskControl", () => {
           const policy = PermissionPolicy.fromRules([{ action, resource: "*", effect: "deny" }])
           const denied = yield* tools.snapshot(policy)
           expect(paths(denied)).not.toContain("opencode.session.interrupt")
+          expect(yield* native(denied, child.id)).toBe(false)
           expect(yield* run(denied, parent.id, child.id)).not.toContain("Interrupted session")
-          const checked = yield* tools.check({
-            policy,
-            tools: ["opencode.session.interrupt"],
-            code: code(child.id),
-            context: { ...toolIdentity, sessionID: parent.id, progress: () => Effect.void },
-            bindings: {},
-            limits: { timeoutMs: 5000, maxOutputBytes: 2000 },
-          })
-          expect(checked.ok).toBe(false)
+          const scoped = PermissionPolicy.fromRules([{ action, resource: nested.id, effect: "deny" }])
+          const restricted = yield* tools.snapshot(scoped)
+          expect(paths(restricted)).toContain("opencode.session.interrupt")
+          expect(yield* native(restricted, child.id)).toBe(false)
+          expect(yield* run(restricted, parent.id, child.id)).not.toContain("Interrupted session")
+          for (const restriction of [policy, scoped]) {
+            const checked = yield* tools.check({
+              policy: restriction,
+              tools: ["opencode.session.interrupt"],
+              code: code(child.id),
+              context: { ...toolIdentity, sessionID: parent.id, progress: () => Effect.void },
+              bindings: {},
+              limits: { timeoutMs: 5000, maxOutputBytes: 2000 },
+            })
+            expect(checked.ok).toBe(false)
+          }
+          expect(calls.interrupted).toEqual([])
+          expect(yield* native(restricted, sibling.id)).toBe(true)
+          expect(calls.interrupted.splice(0)).toEqual([sibling.id])
         }
         for (const target of [child, parent, sibling, peer])
           expect(yield* run(snapshot, child.id, target.id)).toContain("Not an owned descendant")
@@ -311,6 +332,23 @@ describe("SessionTaskControl", () => {
           })
           expect((yield* shell.get(other.id)).status).toBe("running")
           expect((yield* control.cancelOne(parent.id, parent.id)).owned).toBe(false)
+          if (state === "running") {
+            yield* registerToolPlugin(TaskTool.Plugin)
+            const tools = yield* Tool.Service
+            const restricted = yield* tools.snapshot(
+              PermissionPolicy.fromRules([{ action: "opencode_session_interrupt", resource: grandchild.id, effect: "deny" }]),
+            )
+            yield* restricted.execute({
+              ...toolIdentity,
+              sessionID: parent.id,
+              call: { type: "tool-call", id: "call-stop", name: "task_cancel", input: { sessionID: child.id } },
+            }).pipe(Effect.flip)
+            expect((yield* shell.get(first.id)).status).toBe("running")
+            expect((yield* shell.get(second.id)).status).toBe("running")
+            expect((yield* jobs.get(child.id))?.status).toBe("running")
+            expect((yield* jobs.get(first.id))?.metadata?.suppressed).not.toBe(true)
+            expect(yield* sessions.inbox(child.id)).toEqual([])
+          }
           // Any ancestor may directly target a grandchild, even without a tracked job.
           const direct = yield* control.cancelOne(parent.id, grandchild.id)
           expect(direct.owned).toBe(true)

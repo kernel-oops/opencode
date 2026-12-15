@@ -35,7 +35,11 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionTaskControl } from "@opencode/core/session/task-control"
+import { Shell } from "@opencode/core/shell"
 import { Tool } from "@opencode/core/tool"
+import { SessionInterruptTool } from "@opencode/core/tool/plugin/session-interrupt"
+import { TaskTool } from "@opencode/core/tool/plugin/task"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { AutomationTools } from "@opencode/core/tool/plugin/automation"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -59,6 +63,7 @@ const toggleDirectory = "/toggle"
 const missingDirectory = "/missing"
 
 const wakes: Session.ID[] = []
+const interrupted: Session.ID[] = []
 /** Runs inside the next wake, which happens while an automation is running. */
 let duringWake: Effect.Effect<void> = Effect.void
 const execution = Layer.succeed(
@@ -67,7 +72,7 @@ const execution = Layer.succeed(
     active: Effect.sync(() => new Set()),
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
-    interrupt: () => Effect.succeed(false),
+    interrupt: (id) => Effect.sync(() => (interrupted.push(id), true)),
     wake: (sessionID) =>
       Effect.suspend(() => {
         wakes.push(sessionID)
@@ -83,6 +88,10 @@ const enabledEntries = [
     type: "document",
     info: new Info({
       timezone: "America/New_York",
+      policies: [
+        { action: "tool.use", resource: "task_cancel:ses_managed_task", effect: "deny" },
+        { action: "tool.use", resource: "opencode_session_interrupt:ses_managed_alias", effect: "deny" },
+      ],
     }),
   }),
 ]
@@ -209,6 +218,7 @@ const locations = makeGlobalNode({
     Effect.gen(function* () {
       const app = yield* App.Service
       const bus = yield* Bus.Service
+      const database = yield* Database.Service
       const store = yield* SessionStore.Service
       const saved = yield* PermissionSaved.Service
       const projects = yield* Project.Service
@@ -252,6 +262,7 @@ const locations = makeGlobalNode({
                     replacements: [
                       App.node.replace(Layer.succeed(App.Service, app)),
                       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+                      Database.node.replace(Layer.succeed(Database.Service, database)),
                       Config.node.replace(
                         ref.directory === enabledDirectory || ref.directory === missingDirectory
                           ? enabled
@@ -291,6 +302,7 @@ const locations = makeGlobalNode({
               available: () => Effect.sync(() => availableModels),
             }),
             Layer.mock(McpTool.Service, { flush: Effect.void }),
+            Layer.mock(Shell.Service, { list: () => Effect.succeed([]), handoffPrepared: () => false }),
             Layer.mock(Plugin.Service, {
               awaitActivation: Effect.suspend(() => activationGate),
             }),
@@ -299,7 +311,7 @@ const locations = makeGlobalNode({
       )
     }),
   ),
-  deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
+  deps: [App.node, Bus.node, Database.node, SessionStore.node, PermissionSaved.node, Project.node],
 })
 const automationLayer = AppNodeBuilder.build(
   LayerNode.group([
@@ -309,6 +321,7 @@ const automationLayer = AppNodeBuilder.build(
     SessionStore.node,
     SessionInbox.node,
     Session.node,
+    SessionTaskControl.node,
     Automation.node,
     Instance.node,
     LocationServiceMap.node,
@@ -340,6 +353,7 @@ const setup = (directory = enabledDirectory) =>
   Effect.gen(function* () {
     yield* insertSession(sessionID, directory)
     wakes.length = 0
+    interrupted.length = 0
     duringWake = Effect.void
     toggle.on = false
     toggle.reads = 0
@@ -1987,6 +2001,155 @@ describe("Automation", () => {
 
     const tick = (automations: Automation.Interface) =>
       TestClock.adjust("1 minute").pipe(Effect.andThen(automations.tick))
+
+    for (const change of [
+      "add descendant",
+      "move",
+      "replace",
+      "recreate",
+      "deny first action",
+      "tighten agent",
+      "unchanged",
+    ]) {
+      it.effect(`revalidates cancellation after the second approval: ${change}`, () =>
+        Effect.gen(function* () {
+          yield* setup()
+          const sessions = yield* Session.Service
+          const map = yield* LocationServiceMap.Service
+          const bus = yield* Bus.Service
+          const { db } = yield* Database.Service
+          const child = yield* sessions.create({ parentID: sessionID })
+          const asks = yield* Queue.unbounded<Permission.Request>()
+          const unsubscribe = yield* bus.listen((event) =>
+            event.type === Permission.Event.Asked.type
+              ? Queue.offer(asks, event.data as Permission.Request).pipe(Effect.asVoid)
+              : Effect.void,
+          )
+          yield* Effect.addFinalizer(() => unsubscribe)
+          agentRules = [...agentRules, { action: "opencode_session_interrupt", resource: child.id, effect: "ask" }]
+          yield* Effect.gen(function* () {
+            yield* registerToolPlugin(TaskTool.Plugin)
+            const permission = yield* Permission.Service
+            const snapshot = yield* Tool.Service.use((registry) => registry.snapshot())
+            const pending = yield* snapshot
+              .execute({
+                sessionID,
+                agent: Agent.defaultID,
+                messageID: SessionMessage.ID.make("msg_stop"),
+                call: { type: "tool-call", id: "call-stop", name: "task_cancel", input: { sessionID: child.id } },
+              })
+              .pipe(Effect.isSuccess, Effect.forkChild)
+            const ask = yield* Queue.take(asks)
+            expect(ask).toMatchObject({ action: "opencode_session_interrupt", resources: [child.id] })
+            if (change === "add descendant") yield* sessions.create({ parentID: child.id })
+            if (change === "move")
+              yield* db
+                .update(SessionTable)
+                .set({ directory: AbsolutePath.make(toggleDirectory) })
+                .where(eq(SessionTable.id, child.id))
+                .run()
+            if (change === "replace" || change === "recreate") {
+              yield* sessions.remove(child.id)
+              expect(interrupted.splice(0)).toEqual([child.id]) // remove itself interrupts the old session
+              yield* sessions.create(
+                change === "recreate"
+                  ? { id: child.id, parentID: sessionID }
+                  : { id: child.id, location: child.location },
+              )
+            }
+            if (change === "deny first action")
+              yield* sessions.setPermissions({
+                sessionID,
+                permissions: [{ action: "task_cancel", resource: child.id, effect: "deny" }],
+              })
+            if (change === "tighten agent") {
+              const agents = yield* Agent.Service
+              yield* agents.transform((editor) => {
+                editor.update(Agent.defaultID, (agent) => {
+                  agent.permissions = [
+                    ...agent.permissions,
+                    { action: "task_cancel", resource: child.id, effect: "ask" },
+                  ]
+                })
+              })
+            }
+            yield* permission.reply({ requestID: ask.id, reply: "once" })
+            expect(yield* Fiber.join(pending)).toBe(change === "unchanged")
+            expect(interrupted).toEqual(change === "unchanged" ? [child.id] : [])
+            expect(yield* permission.list()).toEqual([])
+            expect(yield* Queue.size(asks)).toBe(0)
+          }).pipe(Effect.provide(map.get(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))))
+        }),
+      )
+    }
+
+    it.effect("checks both cancellation names on actual targets for native, Code Mode and unattended calls", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const sessions = yield* Session.Service
+        const map = yield* LocationServiceMap.Service
+        const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
+        agentRules = [
+          ...agentRules,
+          { action: "task_cancel", resource: "ses_scoped_task", effect: "deny" },
+          { action: "opencode_session_interrupt", resource: "ses_scoped_alias", effect: "deny" },
+        ]
+        const targets = ["ses_scoped_task", "ses_scoped_alias", "ses_managed_task", "ses_managed_alias", "ses_allowed"]
+        const allowed = Session.ID.make("ses_allowed")
+        yield* Effect.gen(function* () {
+          yield* registerToolPlugin(SessionInterruptTool.Plugin)
+          yield* registerToolPlugin(TaskTool.Plugin)
+          const registry = yield* Tool.Service
+          // The live permission service must still apply even with no discovery restrictions.
+          const snapshot = yield* registry.snapshot()
+          const checks = yield* Effect.forEach(targets, (target) =>
+            Effect.gen(function* () {
+              const id = Session.ID.make(target)
+              yield* sessions.create({ parentID: sessionID, id })
+              const script = `await tools.opencode.session.interrupt({sessionID: ${JSON.stringify(id)}}); return null`
+              const call = (name: string, input: object) =>
+                snapshot.execute({
+                  sessionID,
+                  agent: Agent.defaultID,
+                  messageID: SessionMessage.ID.make("msg_stop"),
+                  call: { type: "tool-call", id: `call-${name}`, name, input },
+                })
+              const native = call("task_cancel", { sessionID: id })
+              if (id === allowed) yield* native
+              else yield* native.pipe(Effect.flip)
+              yield* call("execute", { code: script }).pipe(Effect.result)
+              return yield* automations.create({
+                sessionID,
+                name: target,
+                trigger: every("1 minute"),
+                action: code(script),
+              })
+            }),
+          )
+          expect(interrupted).toEqual([allowed, allowed])
+          yield* tick(automations)
+          for (const check of checks) {
+            const row = yield* automations.get(check.id)
+            expect(row.lastOutcome, row.lastOutput).toBe(check.name === allowed ? "fired" : "failed")
+          }
+          expect(interrupted).toEqual([allowed, allowed, allowed])
+          for (const action of ["task_cancel", "opencode_session_interrupt"]) {
+            yield* sessions.setPermissions({ sessionID, permissions: [{ action, resource: "*", effect: "deny" }] })
+            const denied = yield* automations
+              .create({
+                sessionID,
+                name: action,
+                trigger: every("1 minute"),
+                action: code(`await tools.opencode.session.interrupt({sessionID: "ses_allowed"}); return null`),
+              })
+              .pipe(Effect.flip)
+            expect(denied).toMatchObject({ _tag: "Permission.BlockedError" })
+            yield* tick(automations)
+            expect(interrupted).toEqual([allowed, allowed, allowed])
+          }
+        }).pipe(Effect.provide(map.get(ref)))
+      }),
+    )
 
     it.effect("stays quiet while pending, then admits both a progress and a terminal send to the creator", () =>
       Effect.gen(function* () {

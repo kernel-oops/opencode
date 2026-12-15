@@ -4,7 +4,7 @@ import { ManualClock } from "@opentui/core/testing"
 import FastCheck from "fast-check"
 import { createRoot, createSignal } from "solid-js"
 import { collectSessionMedia, type MediaItem } from "../../../src/component/media/model"
-import { createSessionGallery, galleryMessages, inPart } from "../../../src/routes/session/gallery"
+import { createSessionGallery, galleryMessages, inPart, messagesBeforeRevert } from "../../../src/routes/session/gallery"
 import { groupRefs } from "../../../src/routes/session/grouping/session"
 import { reduceSessionRows, resolvePart } from "../../../src/routes/session/rows"
 
@@ -20,6 +20,30 @@ const reply = (id: string, finished: boolean, content: SessionMessageAssistant["
 const settle = () => new Promise((resolve) => setImmediate(resolve))
 // What the gallery did: the checks it made, and the retries it scheduled.
 const run = () => ({ checks: [] as string[], delays: [] as number[], overlaps: [] as string[] })
+
+test("hides gallery media until an older revert boundary loads without hiding the transcript page", () => {
+  const page = Array.from({ length: 20 }, (_, index) => reply(`msg_${index + 10}`, true, []))
+  expect(messagesBeforeRevert(page, "msg_9")).toBe(page)
+  expect(galleryMessages(page, true, "msg_9", [])).toEqual([])
+  expect(galleryMessages(page, true, undefined, [])).toEqual(page)
+  const before = reply("msg_8", true, [])
+  expect(galleryMessages([before, reply("msg_9", true, []), ...page], true, "msg_9", [])).toEqual([before])
+})
+
+test("cuts the gallery at transcript position before removing queued prompts", () => {
+  const shown = (ids: string[], revert: string, queued: string[]) =>
+    galleryMessages(
+      ids.map((id) => reply(id, true, [])),
+      true,
+      revert,
+      queued.map((id) => ({ id })),
+    ).map((message) => message.id)
+  const queued = ["msg_1", "msg_4", "msg_3", "msg_5"]
+  expect(shown(queued, "msg_3", ["msg_3"])).toEqual(["msg_1", "msg_4"])
+  expect(shown(queued, "msg_4", [])).toEqual(["msg_1"])
+  expect(shown(["msg_1", "msg_aut_1_1", "msg_2"], "msg_aut_1_1", [])).toEqual(["msg_1"])
+  expect(shown(["msg_1", "msg_aut_1_1", "msg_2"], "msg_2", ["msg_1"])).toEqual(["msg_aut_1_1"])
+})
 
 test("checks each named file once at a time, retries with backoff, and shows exactly the files found", async () => {
   const operation = FastCheck.record({
