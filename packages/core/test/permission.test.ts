@@ -125,7 +125,11 @@ const ceilingIt = testEffect(ceilingLayer())
 const macCeilingIt = testEffect(
   ceilingLayer([
     Machines.node.replace(
-      Layer.mock(Machines.Service, { caseInsensitive: (id) => (id === "mac" ? true : undefined) }),
+      Layer.mock(Machines.Service, {
+        caseInsensitive: (id) => (id === "mac" ? true : undefined),
+        configureRelays: () => {},
+        transferPolicy: () => { throw new Error("unused transfer policy") },
+      }),
     ),
   ]),
 )
@@ -1808,6 +1812,25 @@ test("Permission.site saves a web URL's site as written, and only the URL itself
     expect(Permission.site(url)).toEqual([])
 })
 
+test("grants artifact_publish only through an allow that names it", () => {
+  const all = { action: "*", resource: "*", effect: "allow" } as const
+  const named = { action: "artifact_publish", resource: "console:*", effect: "allow" } as const
+  const publish = (...rules: Permission.Rule[]) =>
+    Permission.evaluate("artifact_publish", "console:org_1:private", rules).effect
+  expect(publish(all)).toBe("ask")
+  expect(publish(all, named)).toBe("allow")
+  expect(publish(named, { action: "*", resource: "*", effect: "deny" })).toBe("deny")
+  expect(publish(named, { action: "artifact_*", resource: "*", effect: "ask" })).toBe("ask")
+  expect(Permission.evaluate("read", "src/index.ts", [all]).effect).toBe("allow")
+})
+
+test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
+  const policy = Permission.Policy.fromRules([{ action: "*", resource: "console:*", effect: "allow" }])
+  expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([])
+  expect(Permission.Policy.relevant(policy, "artifact_publish")).toEqual([])
+  expect(Permission.Policy.scopedRules(policy, "read")).toHaveLength(1)
+})
+
 describe("Permission.isActionDenied", () => {
   const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
     action,
@@ -2053,8 +2076,8 @@ describe("Permission", () => {
       })
       let protectedEffects = 0
       let siblingEffects = 0
-      const codeMode = CodeModeTool.create(
-        {
+      const codeMode = CodeModeTool.create({
+        inventory: {
           tools: new Map([
             [
               "guarded",
@@ -2089,10 +2112,10 @@ describe("Permission", () => {
             ],
           ]),
         },
-        CodeModeTool.plain,
-        (_, tool, input, context) => execute(tool, input, context),
-        service,
-      )
+        mode: CodeModeTool.plain,
+        executeTool: (_, tool, input, context) => execute(tool, input, context),
+        permission: service,
+      })
       const result = yield* codeMode.execute(
         { code: "return await Promise.allSettled([tools.guarded({}), tools.sibling({})])" },
         {
@@ -2669,6 +2692,22 @@ describe("Permission", () => {
         id: Permission.ID.create("per_test"),
         effect: "deny",
       })
+    }),
+  )
+
+  it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const service = yield* Permission.Service
+      const publish = assertion({ action: "artifact_publish", resources: ["console:org_1:private"] })
+      expect(yield* service.allows(publish)).toBe(false)
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({
+        projectID: Project.ID.global,
+        action: "artifact_publish",
+        resources: ["console:org_1:private"],
+      })
+      expect(yield* service.allows(publish)).toBe(true)
     }),
   )
 

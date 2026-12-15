@@ -1,4 +1,4 @@
-import { type StreamEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
+import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -24,7 +24,7 @@ type Input = {
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
-  readonly providerMetadataKey: string
+  readonly metadataKey: string
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
@@ -166,10 +166,10 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID: yield* startAssistant(),
     })
   })
-  const native = (metadata: ProviderMetadata | undefined) => metadata?.[input.providerMetadataKey]
+  const native = (metadata: NativeMetadata | undefined) => metadata?.[input.metadataKey]
   // A provider that runs its own tools can attach display metadata (a child session id, say) under the
   // reserved `opencode` namespace; the runner never executes those tools, so this is its only route.
-  const hostedMetadata = (metadata: ProviderMetadata | undefined) => {
+  const hostedMetadata = (metadata: NativeMetadata | undefined) => {
     const value = metadata?.opencode?.metadata
     return value && typeof value === "object" && !Array.isArray(value) ? (value as Tool.Metadata) : undefined
   }
@@ -462,7 +462,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     switch (event.type) {
       case "text-start":
         outputStarted = true
-        const startedTextOrdinal = yield* text.start(event.id, native(event.providerMetadata))
+        const startedTextOrdinal = yield* text.start(event.id, native(event.native))
         yield* publishPendingDeltas()
         yield* bus.publish(SessionEvent.Text.Started, {
           sessionID: input.sessionID,
@@ -472,28 +472,28 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
-        yield* text.append(event.id, event.text, native(event.providerMetadata))
+        yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
-        yield* text.end(event.id, native(event.providerMetadata), event.text)
+        yield* text.end(event.id, native(event.native), event.text)
         LiveText.clear(assistantMessageID)
         return
       case "reasoning-start":
         outputStarted = true
-        const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.providerMetadata))
+        const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.native))
         yield* publishPendingDeltas()
         yield* bus.publish(SessionEvent.Reasoning.Started, {
           sessionID: input.sessionID,
           assistantMessageID: yield* startAssistant(),
           ordinal: startedReasoningOrdinal,
-          native: native(event.providerMetadata),
+          native: native(event.native),
         })
         return
       case "reasoning-delta":
-        yield* reasoning.append(event.id, event.text, native(event.providerMetadata))
+        yield* reasoning.append(event.id, event.text, native(event.native))
         return
       case "reasoning-end":
-        yield* reasoning.end(event.id, native(event.providerMetadata), event.text)
+        yield* reasoning.end(event.id, native(event.native), event.text)
         return
       case "tool-input-start":
         outputStarted = true
@@ -531,7 +531,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           id: event.id,
           input: asRecord(event.input),
           executed: tool.providerExecuted,
-          native: native(event.providerMetadata),
+          native: native(event.native),
         })
         return
       }
@@ -550,7 +550,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         tool.settled = true
         LiveToolMetadata.clear(assistantMessageID, event.id)
         const executed = event.providerExecuted === true || tool.providerExecuted
-        const metadata = hostedMetadata(event.providerMetadata)
+        const metadata = hostedMetadata(event.native)
         if (event.result.type === "error") {
           yield* bus.publish(SessionEvent.Tool.Failed, {
             sessionID: input.sessionID,
@@ -559,7 +559,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
             error: { type: "tool.execution", message: stringify(event.result.value) },
             ...failureSnapshot(tool, metadata),
             executed,
-            native: native(event.providerMetadata),
+            native: native(event.native),
           })
           return
         }
@@ -570,7 +570,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           content: hostedContent(event.result),
           ...(metadata === undefined ? {} : { metadata }),
           executed,
-          native: native(event.providerMetadata),
+          native: native(event.native),
         })
         return
       }
@@ -581,7 +581,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         stepSettlement = {
           finish: event.reason,
           rawFinish: event.raw,
-          native: native(event.providerMetadata),
+          native: native(event.native),
           tokens: SessionUsage.tokens(event.usage),
           usageObserved: event.usage !== undefined,
           usage: event.usage,
@@ -640,6 +640,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     failUnsettledTools,
     failIncompleteTools,
     hasStarted: () => stepStarted,
+    providerFailed: () => providerFailed,
+    outputStarted: () => outputStarted,
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,

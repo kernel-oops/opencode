@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ai, LanguageModel, Message, Media, ToolDefinition, ToolResultPart, SystemPart } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Schema } from "effect"
 import { SessionContextBudget } from "@opencode/core/session/context-budget"
 import { Policy } from "@opencode/schema/session-context-budget"
@@ -11,7 +11,7 @@ const policy = { target: 400_000, maximum: 480_000 }
 const limit = { context: 1_000_000, output: 32_000 }
 const request = (text = "hello") =>
   ai.request({
-    model: LanguageModel.make({ api: OpenAIChat.api, id: "fixture", provider: "fixture" }),
+    model: LanguageModel.make({ api: ChatCompletions, id: "fixture", provider: "fixture" }),
     messages: [Message.user(text)],
     maxTokens: 32_000,
   })
@@ -131,6 +131,7 @@ describe("estimated total-token admission contract", () => {
       { input: [{ type: "compaction", encrypted_content: "hidden" }] },
       { tools: [{ type: "web_search" }] },
       { tools: [{ type: "future_hosted_operation" }] },
+      { input: [{ type: "additional_tools", role: "developer", tools: [{ type: "web_search" }] }] },
       { contents: [{ parts: [{ fileData: { fileUri: "https://example.test/file" } }] }] },
     ])
       expect(

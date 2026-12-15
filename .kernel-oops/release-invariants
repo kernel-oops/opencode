@@ -6,6 +6,12 @@ packages/core test/reasoning-replay-invariant.test.ts      matrix over error/ste
 packages/core test/session-runner-message.test.ts          upstream #60498 expectations plus fork replay cases
 packages/core test/anthropic-legacy-replay.test.ts         interrupted/cross-provider reasoning never becomes Anthropic text
 
+# B24 v2.5.1: the scoped request executor must preserve the fork's recovery barriers and independent deadlines.
+packages/ai test/http-timeout.test.ts                      only internal pre-send waits suspend header and total clocks
+packages/core test/session-retry-recovery.test.ts           final route identity, success and failure barriers, wake limits and canary
+# Upstream #69172 normalises local paths; cloning even canonical operations discards scanner authentication.
+packages/core test/plugin/permission-source-review.test.ts  only the real global reviewer keeps loader provenance through activation
+
 # f8a78b89: experimental flags are read per field across config documents, not from the last whole experimental block.
 # B21: the schedule tests that guarded it went with schedules (upstream automations); flag.test.ts below still guards it.
 

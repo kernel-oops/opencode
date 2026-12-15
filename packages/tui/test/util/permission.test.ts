@@ -20,6 +20,18 @@ test("preserves permission roots and self-contained metadata", () => {
       lines: ["Query: releases"],
     },
   )
+  expect(
+    permissionPresentation({
+      action: "artifact_publish",
+      resources: ["console:opencode.ai:org_1:private"],
+      metadata: {
+        title: "Report",
+        provider: "console",
+        destination: "console:opencode.ai:org_1",
+        visibility: "private",
+      },
+    }),
+  ).toMatchObject({ title: 'Publish "Report" to console:opencode.ai:org_1 (private)', lines: [] })
 })
 
 test("collapsed permission lines keep what fits and count the hidden rows", () => {

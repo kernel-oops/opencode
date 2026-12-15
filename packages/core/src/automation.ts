@@ -58,6 +58,7 @@ import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import type { Mcp } from "./mcp/index.js"
+import { Model } from "./model.js"
 import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
@@ -230,7 +231,7 @@ const optionalTime = (value: number | null) => (value === null ? undefined : Dat
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
-const toInfo = (row: Row): Info => ({
+const toInfo = (row: Row, running: boolean): Info => ({
   id: row.id,
   name: row.name,
   projectID: row.project_id,
@@ -246,6 +247,7 @@ const toInfo = (row: Row): Info => ({
   lastRunAt: optionalTime(row.last_run_at),
   lastOutcome: row.last_outcome ?? undefined,
   lastOutput: row.last_output ?? undefined,
+  ...(running && { running }),
   state: row.state ?? undefined,
   time: { created: DateTime.makeUnsafe(row.time_created), updated: DateTime.makeUnsafe(row.time_updated) },
 })
@@ -265,13 +267,28 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
+    // Runs in progress in this process, counted because a timer slot can start before the previous command exits.
+    const inflight = new Map<ID, number>()
+    const running = <A, E, R>(id: ID, effect: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => inflight.set(id, (inflight.get(id) ?? 0) + 1)),
+        () => effect,
+        () =>
+          Effect.sync(() => {
+            const left = (inflight.get(id) ?? 1) - 1
+            if (left > 0) inflight.set(id, left)
+            else inflight.delete(id)
+          }),
+      )
+    const info = (row: Row) => toInfo(row, inflight.has(row.id))
 
     /**
      * The agent a run's child Session starts with, if `owner` could start it with the subagent tool: not hidden, not
      * primary-only, within the depth limit and already allowed in the owner's current Location. The code/tools
-     * authorized when the automation was created do not grant permission to start a child.
+     * authorized when the automation was created do not grant permission to start a child. A `model` the target
+     * names is resolved here too, in the same Location as the agent.
      */
-    const subagent = (owner: SessionSchema.Info, id: Agent.ID, invocation?: Invocation) =>
+    const subagent = (owner: SessionSchema.Info, id: Agent.ID, invocation?: Invocation, model?: string) =>
       Effect.gen(function* () {
         yield* Plugin.awaitActivation
         const location = yield* Location.Service
@@ -292,6 +309,13 @@ const layer = Layer.effect(
           })
         if (invocation && !matchesAuthor(owner, creator, invocation))
           return yield* new InvalidError({ reason: "Create the automation with the session's current agent" })
+        const models = yield* Model.Service
+        const resolved =
+          model === undefined
+            ? undefined
+            : yield* Model.resolveRef(models, model).pipe(
+                Effect.mapError((error) => new InvalidError({ reason: error.reason })),
+              )
         const permission = yield* Permission.Service
         yield* permission
           .assert({
@@ -307,7 +331,7 @@ const layer = Layer.effect(
               (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
             ),
           )
-        return agent
+        return { agent, model: resolved }
       }).pipe(instances.provide(owner))
 
     /** Runs `effect` in the Location of `directory`; fails with DirectoryNotFoundError when the folder is gone. */
@@ -431,19 +455,29 @@ const layer = Layer.effect(
         return yield* new InvalidError({ reason: "The session that created this automation no longer exists" })
       if (owner.projectID !== row.project_id)
         return yield* new InvalidError({ reason: "The session that created this automation moved to another project" })
-      const agent = yield* subagent(owner, to.subagent)
+      const target = yield* subagent(owner, to.subagent, undefined, to.model)
+      const model = target.model ?? target.agent.model ?? owner.model
       // The id is derived from the run too, so a retry adopts the child it already started instead of leaking one.
       // Like the subagent tool's children it inherits the parent's location and permissions, but it reports to no one.
       const child = yield* sessions.create({
         id: runSessionID(row.id, row.run_count + 1),
         parentID: owner.id,
-        agent: agent.id,
-        model: agent.model ?? owner.model,
+        agent: target.agent.id,
+        model,
         title: row.name,
       })
-      // Session.create adopts an existing ID, even if its caller requested a different parent or agent.
-      if (child.parentID !== owner.id || child.agent !== agent.id || child.projectID !== row.project_id)
-        return yield* new InvalidError({ reason: `Run child ${child.id} has a different parent, agent or project` })
+      // Session.create adopts an existing ID, even if its caller requested a different parent, agent or model.
+      if (
+        child.parentID !== owner.id ||
+        child.agent !== target.agent.id ||
+        child.projectID !== row.project_id ||
+        child.model?.providerID !== model?.providerID ||
+        child.model?.id !== model?.id ||
+        (child.model?.variant ?? "default") !== (model?.variant ?? "default")
+      )
+        return yield* new InvalidError({
+          reason: `Run child ${child.id} has a different parent, agent, model or project`,
+        })
       if (!isDeepStrictEqual(child.location, owner.location))
         return yield* new InvalidError({ reason: `Run child ${child.id} is no longer in the creator's location` })
       if (!isDeepStrictEqual(child.permissions, owner.permissions))
@@ -531,6 +565,7 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
       }).pipe(
         Effect.asVoid,
+        (effect) => running(row.id, effect),
         inDirectory(row.directory),
         Effect.onExit((exit) => Deferred.done(admitted, exit)),
         Effect.forkIn(scope),
@@ -634,14 +669,17 @@ const layer = Layer.effect(
                 now,
                 "The session that authorized this automation's tools runs in a workspace environment",
               )
-            const outcome = yield* AutomationCode.run(owner, action, {
-              automationID: row.id,
-              messageID: SessionMessage.ID.make(id),
-              state: row.state,
-              now,
-              runs: row.run_count,
-              ...(event && { event: AutomationEvent.input(event) }),
-            }).pipe(inDirectory(row.directory))
+            const outcome = yield* running(
+              row.id,
+              AutomationCode.run(owner, action, {
+                automationID: row.id,
+                messageID: SessionMessage.ID.make(id),
+                state: row.state,
+                now,
+                runs: row.run_count,
+                ...(event && { event: AutomationEvent.input(event) }),
+              }).pipe(inDirectory(row.directory)),
+            )
             if (!outcome.ok && outcome.unavailable)
               return yield* settle(row, {
                 last_outcome: "skipped",
@@ -914,7 +952,7 @@ const layer = Layer.effect(
           if (row.last_output === waiting) yield* settle(row, { last_output: null })
           // A reload unregisters the provider: close, and the next pass reopens from the stored position.
           stream = entry.provider
-            .follow({ args: trigger.args ?? {}, automation: toInfo(row), position: position.position ?? null })
+            .follow({ args: trigger.args ?? {}, automation: info(row), position: position.position ?? null })
             .pipe(
               Stream.map((update) => ({ type: "plugin" as const, ...update })),
               Stream.interruptWhen(Deferred.await(entry.closed)),
@@ -1179,7 +1217,7 @@ const layer = Layer.effect(
             // The child of each run hangs off the creating Session.
             if (owner === undefined)
               return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
-            yield* subagent(owner, to.subagent, invocation)
+            yield* subagent(owner, to.subagent, invocation, to.model)
           }
           return {
             type: "prompt" as const,
@@ -1314,7 +1352,7 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(row)
+        return info(row)
       }),
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {
@@ -1349,14 +1387,14 @@ const layer = Layer.effect(
         const shown = new Set(
           yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
         )
-        return matching.filter((row) => shown.has(row.directory)).map(toInfo)
+        return matching.filter((row) => shown.has(row.directory)).map(info)
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
-        return toInfo(yield* findVisible(id, options?.projectID))
+        return info(yield* findVisible(id, options?.projectID))
       }),
       pause: Effect.fn("Automation.pause")(function* (id) {
         const row = yield* findVisible(id)
-        if (row.status !== "active") return toInfo(row)
+        if (row.status !== "active") return info(row)
         yield* db
           .update(AutomationTable)
           .set({ status: "paused", time_updated: yield* Clock.currentTimeMillis })
@@ -1364,11 +1402,11 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         if (row.trigger.type === "event" || row.trigger.type === "plugin") yield* FiberMap.remove(watches, id)
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       resume: Effect.fn("Automation.resume")(function* (id) {
         const row = yield* findVisible(id)
-        if (row.status !== "paused") return toInfo(row)
+        if (row.status !== "paused") return info(row)
         const now = yield* Clock.currentTimeMillis
         // An `at` that fell due while paused runs once, late, unless it has expired; a repeating automation resumes at
         // its next slot.
@@ -1395,7 +1433,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
         yield* doorbell.open
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       runNow: Effect.fn("Automation.runNow")(function* (id) {
         const row = yield* findVisible(id)
@@ -1418,7 +1456,7 @@ const layer = Layer.effect(
             })
           }),
         )
-        return toInfo(yield* find(id))
+        return info(yield* find(id))
       }),
       remove: Effect.fn("Automation.remove")(function* (id) {
         yield* findVisible(id)

@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { AIError, LanguageModel, ai, StreamEvent, TransportError } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -41,7 +41,7 @@ const setup = Effect.gen(function* () {
   const assistantMessageID = SessionMessage.ID.create()
   yield* db.insert(ProjectTable).values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] }).run()
   yield* db.insert(SessionTable).values({ id: sessionID, project_id: Project.ID.global, slug: "steering", directory: "/project", version: "test" }).run()
-  const model = SessionRunnerModel.resolved(LanguageModel.make({ id: "test-model", provider: "test", api: OpenAIChat.api }), {
+  const model = SessionRunnerModel.resolved(LanguageModel.make({ id: "test-model", provider: "test", api: ChatCompletions }), {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     limit: { context: 100_000, output: 1_000 },
     cost: [],

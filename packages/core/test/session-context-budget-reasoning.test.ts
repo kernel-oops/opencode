@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { Responses } from "@opencode/ai/apis"
 import { SessionBudgetReasoning } from "@opencode/core/session/context-budget-reasoning"
 import { SessionContextBudget } from "@opencode/core/session/context-budget"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -10,7 +10,7 @@ import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { DateTime } from "effect"
 
-const model = SessionRunnerModel.resolved(LanguageModel.make({ api: OpenAIResponses.api, id: "gpt-6.1-sol", provider: "openai" }), {
+const model = SessionRunnerModel.resolved(LanguageModel.make({ api: Responses, id: "gpt-6.1-sol", provider: "openai" }), {
   limit: { context: 1_000_000, output: 32_000 },
   capabilities: { tools: true, input: ["text"], output: ["text"] },
   cost: [],

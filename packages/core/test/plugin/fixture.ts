@@ -23,6 +23,7 @@ import { Global } from "@opencode/util/global"
 import { Form } from "@opencode/core/form"
 import { Generate } from "@opencode/core/generate"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
@@ -39,6 +40,7 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionTaskControl } from "@opencode/core/session/task-control"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -127,6 +129,7 @@ export const makePluginTestLayer = (
       Credential.node,
       Config.node,
       Flag.node,
+      SessionTaskControl.node,
       Database.node,
       Environment.node,
       FileAccess.node,
@@ -148,6 +151,7 @@ export const makePluginTestLayer = (
       ModelsDev.node,
       Command.node,
       InstructionDiscovery.node,
+      Identity.node,
       Integration.node,
       Job.node,
       KV.node,

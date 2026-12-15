@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { DateTime, Effect } from "effect"
 import { ai, LanguageModel, type ContentPart } from "@opencode/ai/effect"
-import { AnthropicMessages } from "@opencode/ai/internal/protocols"
-import { compileRequest } from "@opencode/ai/testing"
+import { Messages } from "@opencode/ai/apis"
+import { compileRequest, type AnthropicMessagesBody } from "@opencode/ai/testing"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { Model } from "@opencode/core/model"
@@ -17,14 +17,14 @@ const project = (content: unknown[], extra = {}) => toLLMMessages([SessionLegacy
   type: "assistant", id: "msg_fixture", model: ref, content, finish: "stop", ...extra,
 }) as unknown as SessionMessage.Assistant], ref, "anthropic")
 const compile = (messages: ReturnType<typeof project>) => Effect.runPromise(compileRequest(ai.request({
-  model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }), messages, cache: "none", toolChoice: "none",
+  model: LanguageModel.make({ provider: "fixture", api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }), messages, cache: "none", toolChoice: "none",
 })))
 const completed = { status: "completed", input: { inert: true }, content: [{ type: "text", text: "Synthetic historical result only" }] }
 
 test("diagnosis repro and mixed observed empty-state CLI/native projection compile offline", async () => {
   const repro = project([tool("Bash", "bash", completed)])
   expect(repro[0]!.content.map((part) => part.type)).toEqual(["tool-call", "tool-result"])
-  const body: AnthropicMessages.AnthropicMessagesBody = (await compile(repro)).body
+  const body: AnthropicMessagesBody = (await compile(repro)).body
   expect(body.messages.map((message) => message.role)).toEqual(["assistant", "user"])
   expect(body.messages[1]!.content[0]).toMatchObject({ type: "tool_result", content: "Synthetic historical result only" })
   const native = ["web_search", "code_execution", "web_fetch"].map((name) => tool(name, name, completed, {
@@ -73,7 +73,7 @@ test("interrupted and cross-provider reasoning never compiles to Anthropic assis
     const parts = messages.flatMap((item): ReadonlyArray<ContentPart> => item.content)
     expect(parts.filter((part) => part.type === "text").map((part) => part.text)).toEqual(["Visible answer"])
     expect(parts.some((part) => part.type === "reasoning" && part.text === "Hidden thought")).toBe(true)
-    const body: AnthropicMessages.AnthropicMessagesBody = (await compile(messages)).body
+    const body: AnthropicMessagesBody = (await compile(messages)).body
     const text = body.messages.flatMap((item) => typeof item.content === "string" ? [item.content] : item.content.flatMap((part) => part.type === "text" ? [part.text] : []))
     expect(text).toEqual(["Visible answer"])
   }

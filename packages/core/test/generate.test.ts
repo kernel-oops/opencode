@@ -16,8 +16,9 @@ import {
   RateLimitError,
   TransportError,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
-import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { ChatCompletions, Messages } from "@opencode/ai/apis"
+import { openai } from "@opencode/ai/providers/openai"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { Credential } from "@opencode/core/credential"
@@ -33,8 +34,9 @@ import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
 import { Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
-import { HttpClient, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { noIdentities } from "./fixture/identity"
 
 const selected = Info.make({
   ...Info.default(Provider.ID.make("test-provider"), ID.make("gemini")),
@@ -43,7 +45,7 @@ const selected = Info.make({
 const runtime = LanguageModel.make({
   id: "gemini",
   provider: "test-provider",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
 })
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 
@@ -89,20 +91,25 @@ const aisdk = Layer.mock(AISDK.Service, {
 })
 const client = TestLLM.testLayer({ fallback: TestLLM.text("OK", "generate") })
 
-const resolver = ModelResolver.layer.pipe(Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)))
-const generateDeps = Layer.mergeAll(models, RequestExecutor.fetchLayer)
+const resolver = ModelResolver.layer.pipe(
+  Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+)
+const aiHttp = (http: Layer.Layer<HttpClient.HttpClient>) =>
+  Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http))
+const generateDeps = Layer.mergeAll(models, aiHttp(FetchHttpClient.layer))
 const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
 const resolverIt = testEffect(resolver)
 const retryIt = testEffect(
   Generate.layer.pipe(Layer.provideMerge(Layer.mergeAll(resolver, TestLLM.testLayer(), generateDeps))),
 )
 
+const Responses = openai({ apiKey: "fixture" }).model("api-model").api
 const responseSchema = { name: "permission_test_v1", schema: { type: "object", additionalProperties: false } }
-for (const protocol of [OpenAIResponses, AnthropicMessages, OpenAIChat]) {
+for (const protocol of [Responses, Messages, ChatCompletions]) {
   for (const finish of ["stop", "length", "content-filter", "unknown", "tool-calls", "error"] as const) {
-    testEffect(Layer.empty).effect(`native schema ${protocol.api.name} ${finish}`, () =>
+    testEffect(Layer.empty).effect(`native schema ${protocol.name} ${finish}`, () =>
       Effect.gen(function* () {
-        const model = LanguageModel.make({ id: "api-model", provider: "alias", api: protocol.api })
+        const model = LanguageModel.make({ id: "api-model", provider: "alias", api: protocol })
         const requests: LLMRequest[] = []
         const fake = TestAI.layer({
           generate: (request) =>
@@ -125,7 +132,7 @@ for (const protocol of [OpenAIResponses, AnthropicMessages, OpenAIChat]) {
           const generate = yield* Generate.Service
           return yield* generate.result({ prompt: "Unchanged prompt", responseSchema })
         }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(fake, resolution, generateDeps)))), Effect.exit)
-        if (protocol === OpenAIChat) {
+        if (protocol === ChatCompletions) {
           expect(Exit.isFailure(exit)).toBe(true)
           expect(requests).toHaveLength(0)
           return
@@ -135,13 +142,13 @@ for (const protocol of [OpenAIResponses, AnthropicMessages, OpenAIChat]) {
         expect(request.model).toBe(model)
         expect(request.http?.headers?.["x-opencode-session"]).toStartWith("ses_")
         expect(request.http?.body).toEqual(
-          protocol === OpenAIResponses
+          protocol === Responses
             ? { text: { format: { type: "json_schema", ...responseSchema, strict: true } } }
             : { output_config: { format: { type: "json_schema", schema: responseSchema.schema } } },
         )
         expect(Exit.isSuccess(exit)).toBe(finish === "stop")
         if (Exit.isSuccess(exit)) expect(exit.value.responseSchemaName).toBe(responseSchema.name)
-        expect(model.api).toBe(protocol.api)
+        expect(model.api.name).toBe(protocol.name)
       }),
     )
   }
@@ -163,7 +170,7 @@ for (const usage of [
   new Usage({ inputTokens: -1, outputTokens: Infinity }),
   new Usage({
     inputTokens: 0,
-    providerMetadata: {
+    native: {
       cohere: { tokens: { input_tokens: 0, output_tokens: null }, billed_units: { input_tokens: 2 }, cached_tokens: 0 },
       google: {
         total_input_tokens: 0,
@@ -182,12 +189,12 @@ for (const usage of [
       },
     },
   }),
-  new Usage({ providerMetadata: { openai: { prompt_tokens: -1, completion_tokens: 1.5, total_tokens: Infinity } } }),
+  new Usage({ native: { openai: { prompt_tokens: -1, completion_tokens: 1.5, total_tokens: Infinity } } }),
   new Usage({
     inputTokens: 30,
     outputTokens: 10,
     reasoningTokens: 4,
-    providerMetadata: {
+    native: {
       anthropic: {
         input_tokens: 100,
         cache_read_input_tokens: null,
@@ -245,7 +252,7 @@ for (const usage of [
         expect(Object.hasOwn(result, "usage")).toBe(false)
         return
       }
-      const { providerMetadata, ...counts } = usage
+      const { native: providerMetadata, ...counts } = usage
       const valid = Object.fromEntries(
         Object.entries(counts).filter(
           ([, value]) => typeof value === "number" && Number.isInteger(value) && value >= 0,
@@ -507,8 +514,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
         }),
       ),
     )
-    const executor = RequestExecutor.layer.pipe(Layer.provide(http))
-    const native = AI.layer.pipe(Layer.provide(executor))
+    const native = AI.layer.pipe(Layer.provide(http))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
@@ -519,7 +525,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
           }),
         ).toBe("OK")
       }
-    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, executor)))))
+    }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, native, models, aiHttp(http))))))
     expect(sessions).toHaveLength(2)
     expect(sessions[0]).toStartWith("ses_")
     expect(sessions[1]).not.toBe(sessions[0])
@@ -687,13 +693,12 @@ describe("image and decision generation", () => {
       }),
     ),
   )
-  const executor = RequestExecutor.layer.pipe(Layer.provide(http))
   const mediaResolver = ModelResolver.layer.pipe(
-    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
+    Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, noIdentities, npm, aisdk)),
   )
   const mediaIt = testEffect(
     Generate.layer.pipe(
-      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(executor)), mediaModels, executor)),
+      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(http)), mediaModels, aiHttp(http))),
     ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>

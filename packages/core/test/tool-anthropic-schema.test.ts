@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { Effect, Exit, Layer, Schema } from "effect"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/internal/protocols"
-import { compileRequest } from "@opencode/ai/testing"
+import { Messages, Responses } from "@opencode/ai/apis"
+import { compileRequest, type AnthropicMessagesBody } from "@opencode/ai/testing"
 import { NewSessionTool } from "../src/tool/plugin/new-session"
 import { definition, execute } from "../src/tool/runtime"
 import { Agent } from "@opencode/schema/agent"
@@ -79,14 +79,14 @@ registryTests.effect("real registry snapshot retains all native inputs plus plug
     const before = JSON.stringify(snapshot.definitions)
     const prepared = yield* compileRequest(
       ai.request({
-        model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
+        model: LanguageModel.make({ provider: "fixture", api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
         prompt: "Fixture",
         tools: snapshot.definitions,
         toolChoice: "none",
         cache: "none",
       }),
     )
-    const body: AnthropicMessages.AnthropicMessagesBody = prepared.body
+    const body: AnthropicMessagesBody = prepared.body
     expect(body.tools?.map((tool) => tool.name)).toEqual(snapshot.definitions.map((tool) => tool.name))
     expect(body.tools?.map((tool) => tool.description)).toEqual(
       snapshot.definitions.map((tool) => tool.description),
@@ -157,7 +157,7 @@ test("real NewSession Input projects only the Anthropic declaration; original va
   const anthropic = await Effect.runPromise(
     compileRequest(
       ai.request({
-        model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
+        model: LanguageModel.make({ provider: "fixture", api: Messages.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
         prompt: "Fixture",
         tools: [original],
         cache: "none",
@@ -173,7 +173,7 @@ test("real NewSession Input projects only the Anthropic declaration; original va
   const openai = await Effect.runPromise(
     compileRequest(
       ai.request({
-        model: LanguageModel.make({ provider: "fixture", api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" }), id: "fixture" }),
+        model: LanguageModel.make({ provider: "fixture", api: Responses.with({ baseURL: "https://api.openai.com/v1" }), id: "fixture" }),
         prompt: "Fixture",
         tools: [original],
         cache: "none",

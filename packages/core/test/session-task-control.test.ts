@@ -21,6 +21,10 @@ import { SessionTaskControl } from "@opencode/core/session/task-control"
 import { Instance } from "@opencode/core/instance/service"
 import { Shell } from "@opencode/core/shell"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { Tool } from "@opencode/core/tool"
+import { SessionInterruptTool } from "@opencode/core/tool/plugin/session-interrupt"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
+import { codeModeListings, registerToolPlugin, toolIdentity, toolNodeReplacements } from "./lib/tool"
 import { SessionTable } from "@opencode/core/session/sql"
 import { tmpdir } from "./fixture/tmpdir"
 import { tempGlobalLayer } from "./fixture/global"
@@ -83,6 +87,7 @@ const it = testEffect(
       SessionStore.node,
       SessionExecution.node,
       SessionTaskControl.node,
+      Tool.node,
       Instance.node,
       LocationServiceMap.node,
     ]),
@@ -91,6 +96,7 @@ const it = testEffect(
       Instance.node.replace(instanceNode),
       Global.node.replace(tempGlobalLayer),
       offlineModels,
+      ...toolNodeReplacements(),
     ],
   ),
 )
@@ -102,6 +108,53 @@ const withDir = <A, E, R>(body: (dir: string) => Effect.Effect<A, E, R>) =>
   ).pipe(Effect.flatMap((dir) => body(dir.path)))
 
 describe("SessionTaskControl", () => {
+  it.live("Code Mode interrupt honours both denies and owns only the caller's persisted descendant tree", () =>
+    withDir((dir) =>
+      Effect.gen(function* () {
+        const sessions = yield* Session.Service
+        const tools = yield* Tool.Service
+        yield* registerToolPlugin(SessionInterruptTool.Plugin)
+        const parent = yield* sessions.create({ location: Location.Ref.make({ directory: AbsolutePath.make(dir) }) })
+        const child = yield* sessions.create({ parentID: parent.id })
+        const nested = yield* sessions.create({ parentID: child.id })
+        const sibling = yield* sessions.create({ parentID: parent.id })
+        const peer = yield* sessions.create({ location: parent.location })
+        const snapshot = yield* tools.snapshot()
+        const paths = (s: Tool.Snapshot) => s.codeModeCatalog ? codeModeListings(s.codeModeCatalog).map((entry) => entry.path) : []
+        const code = (target: Session.ID) => `return await tools.opencode.session.interrupt({sessionID: ${JSON.stringify(target)}})`
+        const run = (s: Tool.Snapshot, caller: Session.ID, target: Session.ID) => s.execute({
+          ...toolIdentity,
+          sessionID: caller,
+          call: { type: "tool-call", id: "call-stop", name: "execute",
+            input: { code: code(target) } },
+        }).pipe(Effect.match({ onFailure: (error) => error.message, onSuccess: (result) => JSON.stringify(result.content) }))
+        expect(paths(snapshot)).toContain("opencode.session.interrupt")
+        calls.interrupted.length = 0
+        for (const action of ["task_cancel", "opencode_session_interrupt"]) {
+          const policy = PermissionPolicy.fromRules([{ action, resource: "*", effect: "deny" }])
+          const denied = yield* tools.snapshot(policy)
+          expect(paths(denied)).not.toContain("opencode.session.interrupt")
+          expect(yield* run(denied, parent.id, child.id)).not.toContain("Interrupted session")
+          const checked = yield* tools.check({
+            policy,
+            tools: ["opencode.session.interrupt"],
+            code: code(child.id),
+            context: { ...toolIdentity, sessionID: parent.id, progress: () => Effect.void },
+            bindings: {},
+            limits: { timeoutMs: 5000, maxOutputBytes: 2000 },
+          })
+          expect(checked.ok).toBe(false)
+        }
+        for (const target of [child, parent, sibling, peer])
+          expect(yield* run(snapshot, child.id, target.id)).toContain("Not an owned descendant")
+        expect(calls.interrupted).toEqual([])
+        // No in-process jobs exist for these persisted children, as after a restart.
+        expect(yield* run(snapshot, child.id, nested.id)).toContain("Interrupted session")
+        expect(yield* run(snapshot, parent.id, child.id)).toContain("Interrupted session")
+        expect(calls.interrupted).toEqual([nested.id, nested.id, child.id])
+      }),
+    ),
+  )
   it.live("status and cancellation never start cold descendant Locations", () =>
     withDir((dir) =>
       withDir((cold) =>

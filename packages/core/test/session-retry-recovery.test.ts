@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { ai, LanguageModel, Message } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
-import { AnthropicMessages } from "@opencode/ai/internal/protocols"
+import { RequestExecutor } from "../../ai/src/route/executor"
+import { Messages } from "@opencode/ai/apis"
 import { AbsolutePath } from "@opencode/core/schema"
 import { RetryRecovery } from "@opencode/core/session/runner/recovery"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
@@ -17,7 +17,7 @@ const location = { directory: AbsolutePath.make("/project") }
 const other = { directory: AbsolutePath.make("/other") }
 
 function route(id: string, key = "fixture", provider = "anthropic", baseURL = "https://fixture.invalid/v1") {
-  const model = LanguageModel.make({ id, provider, api: AnthropicMessages.api.with({ baseURL }) })
+  const model = LanguageModel.make({ id, provider, api: Messages.with({ baseURL }) })
   const request = ai.request({ model, messages: [Message.user("test")] })
   const sent = HttpClientRequest.post(`${baseURL}/messages?beta=true`, { headers: { "x-api-key": key } })
   return RetryRecovery.route(provider, request, sent)
@@ -76,8 +76,8 @@ test("binds the upstream prefix, provider, final endpoint and credential; opaque
 
 test("rejects model HTTP overlays, client TLS and a different transport with the same protocol", () => {
   const baseURL = "https://opaque.invalid/v1"
-  const api = AnthropicMessages.api.with({ baseURL })
-  const opaque = { ...AnthropicMessages.api, baseURL, transport: { ...AnthropicMessages.api.transport } }
+  const api = Messages.with({ baseURL })
+  const opaque = { ...Messages, baseURL, transport: {} }
   const sent = HttpClientRequest.post(`${baseURL}/messages`, { headers: { "x-api-key": "fixture" } })
   const model = LanguageModel.make({ id: "opus", provider: "anthropic", api })
   for (const candidate of [

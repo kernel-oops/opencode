@@ -3,54 +3,34 @@ export * as SessionInterruptTool from "./session-interrupt.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
-import { Flag } from "../../flag.js"
-import { Job } from "../../job.js"
 import { Session } from "../../session.js"
+import { SessionTaskControl } from "../../session/task-control.js"
 import { toolFailure } from "../runtime.js"
 
 export const Input = Schema.Struct({
-  sessionID: Session.ID.annotate({ description: "The session to interrupt." }),
+  sessionID: Session.ID.annotate({ description: "The descendant subagent to interrupt." }),
 })
 
 export const Plugin = {
   id: "opencode.tool.session-interrupt",
   effect: Effect.fn("SessionInterruptTool.Plugin")(function* (ctx: Context) {
-    const sessions = yield* Session.Service
-    const jobs = yield* Job.Service
-    const flags = yield* Flag.Service
-
-    // Cancelled jobs send no completion notice, so nothing wakes these sessions again. They're cancelled before the
-    // interrupt, so none finishes in between, and after it, for any the last step started.
-    const stop = (sessionID: Session.ID): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        yield* jobs.cancelSession(sessionID)
-        yield* sessions.interrupt(sessionID)
-        yield* jobs.cancelSession(sessionID)
-        const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
-        yield* Effect.forEach(children.data, (child) => stop(child.id), { discard: true })
-      })
+    const tasks = yield* SessionTaskControl.Service
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
         editor.add({
           name: "interrupt",
-          description: "Interrupt a session, and stop its background commands and subagents too.",
+          description: "Cancel your own descendant subagent, its shells and its descendants, as task_cancel does.",
           input: Input,
           output: Schema.String,
-          options: { namespace: "opencode.session", codemode: true },
+          options: { namespace: "opencode.session", codemode: true, permission: "task_cancel" },
           execute: (input, context) =>
             Effect.gen(function* () {
-              yield* sessions.get(input.sessionID)
-              // Interrupting the caller or a session above it would stop this call and the caller's own work.
-              let id: Session.ID | undefined = context.sessionID
-              while (id) {
-                if (id === input.sessionID)
-                  return yield* new ToolFailure({ message: "A session can't interrupt itself or a session above it" })
-                id = (yield* sessions.get(id)).parentID
-              }
-              yield* stop(input.sessionID)
-              return { output: `Interrupted session ${input.sessionID}.` }
+              const result = yield* tasks.cancelOne(context.sessionID, input.sessionID)
+              if (!result.owned) return yield* new ToolFailure({ message: "Not an owned descendant subagent" })
+              return { output: result.cancelled.length || result.stoppedShells.length
+                ? `Interrupted session ${input.sessionID}.`
+                : `Session ${input.sessionID} was not running.` }
             }).pipe(Effect.mapError(toolFailure(`Unable to interrupt session ${input.sessionID}`))),
         })
       })

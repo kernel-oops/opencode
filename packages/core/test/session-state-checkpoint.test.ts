@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { StreamEvent, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { TestAI } from "@opencode/ai/testing"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import type { CheckpointBinding, State } from "@opencode/plugin/controller-state"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -54,7 +54,7 @@ const client = TestAI.layer({
   },
   generate: () => Effect.die("A state checkpoint must not generate"),
 })
-const resolved = SessionRunnerModel.resolved(LanguageModel.make({ id: "summary-model", provider: "test", api: OpenAIChat.api }), {
+const resolved = SessionRunnerModel.resolved(LanguageModel.make({ id: "summary-model", provider: "test", api: ChatCompletions }), {
   capabilities: { tools: true, input: ["text"], output: ["text"] },
   cost: [],
   limit: { context: 200_000, output: 32_000 },

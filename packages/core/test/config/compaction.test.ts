@@ -1,7 +1,7 @@
 import { TestAI } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 import { LanguageModel, StreamEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
@@ -30,7 +30,7 @@ import { host } from "../plugin/host"
 const model = LanguageModel.make({
   id: "test-model",
   provider: "test-provider",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const limit = { context: 100_000, output: 1_000 }
 const resolved = SessionRunnerModel.resolved(model, {
@@ -77,7 +77,7 @@ describe("ConfigObservers.compaction", () => {
         id: SessionMessage.ID.create(), type: "user", text: text + "x".repeat(76_000), time: { created: DateTime.makeUnsafe(0) },
       }))
       const recent = (provider: string, id: string, history = messages) => Effect.gen(function* () {
-        const selected = SessionRunnerModel.resolved(LanguageModel.make({ id, provider, api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }) }), {
+        const selected = SessionRunnerModel.resolved(LanguageModel.make({ id, provider, api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }) }), {
           capabilities: { tools: true, input: ["text"], output: ["text"] }, cost: [], limit: { context: 1_000_000, output: 8192 },
         })
         const ended = yield* bus.subscribe(SessionEvent.Compaction.Ended).pipe(Stream.runHead, Effect.forkScoped({ startImmediately: true }))

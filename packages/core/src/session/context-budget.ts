@@ -116,7 +116,7 @@ const measure = (
                         (part.type === "tool-result" &&
                           part.result.type === "content" &&
                           part.result.value.some((item) => item.type !== "text")) ||
-                        (part.type === "reasoning" && (part.encrypted !== undefined || opaque(part.providerMetadata))),
+                        (part.type === "reasoning" && (part.encrypted !== undefined || opaque(part.native))),
                     ),
                   )
                 ? "Media or opaque provider context has no trustworthy local size"
@@ -216,6 +216,11 @@ const opaque = (value: unknown): boolean => {
       "output_text",
       "summary_text",
       "message",
+      "additional_tools",
+      "custom",
+      "grammar",
+      "custom_tool_call",
+      "custom_tool_call_output",
       "function",
       "function_call",
       "function_call_output",

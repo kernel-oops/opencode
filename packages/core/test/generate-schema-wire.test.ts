@@ -1,7 +1,8 @@
 import { expect } from "bun:test"
 import { AI, LanguageModel } from "@opencode/ai/effect"
-import { Api, RequestExecutor } from "@opencode/ai/internal"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
+import { openai } from "@opencode/ai/providers/openai"
+import { Messages } from "@opencode/ai/apis"
 import { Generate } from "@opencode/core/generate"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Model } from "@opencode/core/model"
@@ -93,7 +94,7 @@ for (const transport of ["http", "websocket", "anthropic"] as const) {
           }),
         ),
       )
-      const native = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(http))))
+      const native = AI.layer.pipe(Layer.provide(http))
       const client = Layer.effect(
         AI.Service,
         Effect.gen(function* () {
@@ -127,15 +128,10 @@ for (const transport of ["http", "websocket", "anthropic"] as const) {
           ? LanguageModel.make({
               id: "api-model",
               provider: "alias",
-              api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", options: { http: { headers: { "x-route": "retained" } } } }),
+              api: Messages.with({ baseURL: "https://api.anthropic.com/v1", options: { http: { headers: { "x-route": "retained" } } } }),
             })
-          : LanguageModel.make({
-              id: "api-model",
-              provider: "alias",
-              api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1", options: { http: { headers: { "x-route": "retained" } } } }),
-              options: { native: { reasoningEffort: "low" } },
-            })
-      const defaults = JSON.stringify([Api.record(model.api).options, model.options])
+          : openai({ apiKey: "fixture", headers: { "x-route": "retained" }, reasoningEffort: "low" }).model("api-model")
+      const defaults = JSON.stringify([model.api, model.options])
       const resolution = Layer.mock(ModelResolver.Service, {
         resolve: () =>
           Effect.succeed({
@@ -156,7 +152,7 @@ for (const transport of ["http", "websocket", "anthropic"] as const) {
         expect(result.responseSchemaName).toBe(schema.name)
         expect(result.model).toEqual(Model.Ref.parse("alias/configured-name"))
         expect(result.text).toBe('{"outcome":"allow"}')
-      }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(client, resolution, Layer.mock(Model.Service, {}), RequestExecutor.fetchLayer)))))
+      }).pipe(Effect.provide(Generate.layer.pipe(Layer.provide(Layer.mergeAll(client, resolution, Layer.mock(Model.Service, {}), Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http)))))))
       const sent = transport === "websocket" ? wire : bodies
       expect(sent).toHaveLength(2)
       for (const body of sent) {
@@ -173,7 +169,7 @@ for (const transport of ["http", "websocket", "anthropic"] as const) {
           ])
         }
       }
-      expect(JSON.stringify([Api.record(model.api).options, model.options])).toBe(defaults)
+      expect(JSON.stringify([model.api, model.options])).toBe(defaults)
     }),
   )
 }

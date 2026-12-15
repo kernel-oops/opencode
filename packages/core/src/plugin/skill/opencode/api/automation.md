@@ -58,10 +58,10 @@ Returns: `{ data: Automation.Info }`
 
 - `Automation.ActionInput`: `Automation.PromptActionInput | Automation.CodeActionInput | Automation.ShellActionInput` What it does: { type: "prompt", prompt, to?, delivery? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command.
 - `Automation.CodeActionInput`: `{ type: "code"; code: string; args?: unknown }`
-- `Automation.Info`: `{ id, name, projectID, sessionID, directory, trigger, tz, action, expires, status, nextDueAt, runCount, lastRunAt, lastOutcome, lastOutput, state, time }`
+- `Automation.Info`: `{ id, name, projectID, sessionID, directory, trigger, tz, action, expires, status, nextDueAt, runCount, lastRunAt, lastOutcome, lastOutput, running, state, time }`
 - `Automation.PromptActionInput`: `{ type: "prompt"; prompt: string; to?: Automation.Target; delivery?: "steer" | "queue" }`
 - `Automation.ShellActionInput`: `{ type: "shell"; command: string }`
-- `Automation.Target`: `{ session: string; subagent?: unknown } | { subagent: string; session?: unknown }`
+- `Automation.Target`: `{ session: string; subagent?: unknown; model?: unknown } | { subagent: string; session?: unknown; model?: string }`
 - `Automation.Trigger`: `Automation.Trigger.At | Automation.Trigger.Every | Automation.Trigger.Cron | Automation.Trigger.Event | Automation.Trigger.Plugin` When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery, or { type: "plugin", name, args? } for a trigger a plugin provides, such as { type: "plugin", name: "idle", args: { when: { all: ["ses_A", "ses_B"] } } } (needs expires).
 - `Automation.Trigger.At`: `{ type: "at"; at: string; tz?: string }`
 - `Automation.Trigger.Cron`: `{ type: "cron"; cron: string; tz?: string }`

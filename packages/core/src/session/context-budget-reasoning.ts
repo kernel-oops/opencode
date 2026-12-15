@@ -1,7 +1,6 @@
 export * as SessionBudgetReasoning from "./context-budget-reasoning.js"
 
 import { AssistantMessage, type LLMRequest } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
 import type { SessionMessage } from "./message.js"
 import type { SessionRunnerModel } from "./runner/model.js"
 import type { Schema } from "effect"
@@ -59,7 +58,7 @@ export const capture = (input: {
           responseID,
           itemID: part.native.itemId,
           ciphertext: part.native.reasoningEncryptedContent,
-          namespace: Api.record(input.model.model.api).metadataKey ?? input.model.model.provider,
+          namespace: input.model.model.api.metadataKey ?? input.model.model.provider,
           generated: output + reasoning,
         },
       ]
@@ -79,7 +78,7 @@ export const counting = (request: LLMRequest, body: Schema.Json | undefined, inv
         ...message,
         content: message.content.map((part) => {
           if (part.type !== "reasoning") return part
-          const entries = Object.entries(part.providerMetadata ?? {})
+          const entries = Object.entries(part.native ?? {})
           const encrypted = entries.filter(
             ([, metadata]) =>
               typeof metadata?.reasoningEncryptedContent === "string" && metadata.reasoningEncryptedContent.length > 0,
@@ -127,7 +126,7 @@ export const counting = (request: LLMRequest, body: Schema.Json | undefined, inv
           sources.set(evidence.assistantID, evidence.generated)
           return {
             ...part,
-            providerMetadata: { ...part.providerMetadata, [namespace]: { ...metadata, reasoningEncryptedContent: "" } },
+            native: { ...part.native, [namespace]: { ...metadata, reasoningEncryptedContent: "" } },
           }
         }),
       }),

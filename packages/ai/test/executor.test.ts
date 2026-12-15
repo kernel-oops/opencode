@@ -3,6 +3,7 @@ import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import {
+  AI,
   ai,
   AIError,
   HttpContext,
@@ -16,7 +17,7 @@ import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { openai } from "../src/providers/openai.js"
 import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStream } from "./lib/http.js"
-import { deltaChunk } from "./lib/openai-chunks.js"
+import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
 import { generateResponse } from "./lib/response.js"
@@ -30,6 +31,12 @@ const secretRequest = HttpClientRequest.post("https://provider.test/v1/chat?api_
 )
 
 const sseRequest = HttpClientRequest.post("https://provider.test/v1/messages")
+
+const responseBody = (
+  executor: RequestExecutor.Interface,
+  request: HttpClientRequest.HttpClientRequest,
+  middleware?: HttpMiddleware,
+) => Stream.unwrap(Effect.map(executor.execute(request, middleware), RequestExecutor.responseStream))
 
 const expectAIError = (error: unknown) => {
   expect(error).toBeInstanceOf(AIError)
@@ -145,7 +152,7 @@ describe("RequestExecutor", () => {
   it.effect("parses response body failures at the executor seam", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe(
@@ -177,7 +184,7 @@ describe("RequestExecutor", () => {
   it.effect("unwraps native transport failure causes", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, secretRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed")
@@ -215,7 +222,7 @@ describe("RequestExecutor", () => {
             new Response(body, { status: response.status, headers: response.headers }),
           )
         })
-      const error = yield* RequestExecutor.stream(executor, sseRequest, rewrap).pipe(
+      const error = yield* responseBody(executor, sseRequest, rewrap).pipe(
         Stream.runForEach((chunk) => Effect.sync(() => chunks.push(chunk))),
         Effect.flip,
       )
@@ -240,7 +247,7 @@ describe("RequestExecutor", () => {
   it.effect("does not report a body read failure without a native cause as a decode error", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const error = yield* RequestExecutor.stream(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* responseBody(executor, sseRequest).pipe(Stream.runDrain, Effect.flip)
 
       expectAIError(error)
       expect(error.message).toBe("Connection lost while reading the response")
@@ -303,21 +310,15 @@ describe("RequestExecutor", () => {
   it.effect("runs shared middleware outside per-call middleware", () => {
     const calls: Array<string> = []
     const record = (name: string) => Effect.sync(() => calls.push(name))
-    const base = RequestExecutor.layer.pipe(
-      Layer.provide(handlerLayer((input) => record("handler").pipe(Effect.as(input.respond("ok"))))),
-    )
+    const base = AI.layerWith(handlerLayer((input) => record("handler").pipe(Effect.as(input.respond("ok")))))
     return Effect.gen(function* () {
-      const executor = yield* RequestExecutor.Service
+      const executor = yield* RequestExecutor.current
       yield* executor.execute(request, (input, next) => record("per-call").pipe(Effect.andThen(next(input))))
       expect(calls).toEqual(["outer", "per-call", "handler"])
       calls.length = 0
       yield* executor.execute(request)
       expect(calls).toEqual(["outer", "handler"])
-    }).pipe(
-      Effect.provide(
-        RequestExecutor.middleware((input, next) => record("outer").pipe(Effect.andThen(next(input))), base),
-      ),
-    )
+    }).pipe(Effect.provide(AI.middleware((input, next) => record("outer").pipe(Effect.andThen(next(input))), base)))
   })
 
   it.effect("runs scoped middleware between shared and per-call middleware, outer scopes first", () => {
@@ -326,22 +327,41 @@ describe("RequestExecutor", () => {
       (name: string): HttpMiddleware =>
       (input, next) =>
         Effect.sync(() => calls.push(name)).pipe(Effect.andThen(next(input)))
-    const base = RequestExecutor.layer.pipe(
-      Layer.provide(
-        handlerLayer((input) => Effect.sync(() => calls.push("handler")).pipe(Effect.as(input.respond("ok")))),
-      ),
+    const base = AI.layerWith(
+      handlerLayer((input) => Effect.sync(() => calls.push("handler")).pipe(Effect.as(input.respond("ok")))),
     )
     return Effect.gen(function* () {
-      const executor = yield* RequestExecutor.Service
+      const executor = yield* RequestExecutor.current
       yield* executor
         .execute(request, record("per-call"))
-        .pipe(RequestExecutor.withMiddleware(record("inner")), RequestExecutor.withMiddleware(record("outer")))
+        .pipe(AI.withMiddleware(record("inner")), AI.withMiddleware(record("outer")))
       expect(calls).toEqual(["shared", "outer", "inner", "per-call", "handler"])
       calls.length = 0
       // Outside the scope, nothing scoped runs.
       yield* executor.execute(request)
       expect(calls).toEqual(["shared", "handler"])
-    }).pipe(Effect.provide(RequestExecutor.middleware(record("shared"), base)))
+    }).pipe(Effect.provide(AI.middleware(record("shared"), base)))
+  })
+
+  it.effect("shows the HttpClient a request's client certificate through AI.CurrentTls", () => {
+    const tls = { cert: "cert", key: "key" }
+    const seen: Array<unknown> = []
+    const model = openai({ baseURL: "https://provider.test/v1", apiKey: "test" }).model("gpt-4o-mini", {
+      api: "chat-completions",
+    })
+    const http = handlerLayer((input) =>
+      Effect.gen(function* () {
+        seen.push(yield* AI.CurrentTls)
+        return input.respond(sseEvents(deltaChunk({ content: "ok" }), finishChunk("stop")), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      }),
+    )
+    return Effect.gen(function* () {
+      yield* ai.generate({ model, prompt: "Hello", http: { tls } })
+      yield* ai.generate({ model, prompt: "Hello" })
+      expect(seen).toEqual([tls, undefined])
+    }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(http))))
   })
 
   it.effect("applies scoped middleware to a stream and to requests sent through a per-request fetch", () => {
@@ -353,7 +373,7 @@ describe("RequestExecutor", () => {
     })
     return Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
-      const body = yield* RequestExecutor.stream(executor, request).pipe(
+      const body = yield* responseBody(executor, request).pipe(
         Stream.decodeText(),
         Stream.mkString,
         RequestExecutor.withMiddleware(scoped),
@@ -421,7 +441,7 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(fixedResponse("request too large", { status: 413 }))),
   )
 
-  it.effect("classifies Anthropic request_too_large as context overflow", () =>
+  it.effect("classifies Anthropic request_too_large as payload too large", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
       const error = yield* executor.execute(request).pipe(Effect.flip)
@@ -429,7 +449,7 @@ describe("RequestExecutor", () => {
       expectAIError(error)
       expect(error.reason).toMatchObject({
         _tag: "InvalidRequest",
-        classification: "context-overflow",
+        classification: "payload-too-large",
       })
       expect(error.reason.http?.status).toBe(413)
     }).pipe(

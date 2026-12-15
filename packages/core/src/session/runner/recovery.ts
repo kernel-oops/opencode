@@ -1,8 +1,7 @@
 export * as RetryRecovery from "./recovery.js"
 
 import type { LLMRequest } from "@opencode/ai/effect"
-import { Api, ProviderShared, RequestExecutor } from "@opencode/ai/internal"
-import { AnthropicMessages } from "@opencode/ai/internal/protocols"
+import { languageBinding, ProviderShared, RequestExecutor } from "@opencode/ai/internal"
 import type { SessionDomain } from "@opencode/plugin/effect/session"
 import type { Location } from "@opencode/schema/location"
 import { Hash } from "@opencode/util/hash"
@@ -20,12 +19,10 @@ const metadata = new Set([
 
 // The compiler merges model defaults *after* session hooks. Neither layer may override the body or client identity.
 export function native(request: LLMRequest) {
-  const api = Api.record(request.model.api)
+  const api = languageBinding(request.model.api)
   const defaults = request.model.options?.http
   return (
-    api.protocol === AnthropicMessages.api.protocol &&
-    api.transport === AnthropicMessages.api.transport &&
-    api.path === AnthropicMessages.api.path &&
+    api.nativeMessages &&
     typeof api.baseURL === "string" &&
     defaults?.body === undefined &&
     defaults?.tls === undefined &&

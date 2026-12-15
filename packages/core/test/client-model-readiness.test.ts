@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { Document, Info } from "@opencode/schema/config"
+import { Flag } from "@opencode/core/flag"
 import { Config } from "@opencode/core/config"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Database } from "@opencode/core/database/database"
@@ -26,6 +27,7 @@ it.effect("native selection waits for its location's real plugin activation befo
     const sessions = yield* Session.Service
     const plugins = yield* Plugin.Service
     const models = yield* Model.Service
+    const flags = yield* Flag.Service
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
     const waiting = yield* Deferred.make<void>()
@@ -39,6 +41,7 @@ it.effect("native selection waits for its location's real plugin activation befo
               yield* Deferred.succeed(entered, undefined)
               yield* Deferred.await(release)
               yield* ConfigProviderPlugin.Plugin.effect(host).pipe(
+                Effect.provideService(Flag.Service, flags),
                 Effect.provide(
                   Config.testLayer([
                     new Document({

@@ -1,6 +1,7 @@
 export * as TestLLM from "./testing.js"
 export { TestAI } from "./test-ai.js"
 export { compileRequest } from "./route/client.js"
+export type { AnthropicMessagesBody } from "./protocols/anthropic-messages.js"
 
 import { AI } from "./ai.js"
 import { TestAI } from "./test-ai.js"
@@ -19,7 +20,7 @@ import {
   type FinishDetails,
   type AIError,
   type LLMRequest,
-  type ProviderMetadata,
+  type NativeMetadata,
   type UsageInput,
 } from "./schema/index.js"
 import { Context, Deferred, Effect, Latch, Layer, Queue, Scope, Stream } from "effect"
@@ -62,7 +63,7 @@ export interface LayerOptions {
 export const complete = (
   options: FinishDetails & {
     readonly usage?: UsageInput
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
   },
   ...events: readonly StreamEvent[]
 ) => [...events, StreamEvent.finish(options)]
