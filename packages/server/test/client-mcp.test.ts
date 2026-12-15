@@ -183,6 +183,10 @@ it.live(
         (connection) => Effect.promise(() => connection.close()),
       )
       yield* until(() => events.includes("attached"))
+      // The initialized notification precedes tools/list and registration in the attached stack.
+      yield* until(() =>
+        Effect.runPromise(server.inLocation(registryIDs)).then((ids) => ids.includes("tui_open_terminal")),
+      )
       const locations = Context.get(server.context, LocationServiceMap.Service)
       const ref = LocationServiceMap.canonical(Location.Ref.make({ directory: AbsolutePath.make(server.directory) }))
       expect(yield* locations.has(ref)).toBe(true)
@@ -198,7 +202,6 @@ it.live(
       yield* until(() => lifecycle.isClosed() && !lifecycle.isRetained())
       // The client reconnected on its own and the replacement location attached it.
       yield* until(() => events.length === 3)
-      expect(events).toEqual(["attached", "close 1012", "attached"])
       // A fresh location replaced the old one and attached the client again.
       const current = Context.get(yield* locations.contextEffect(ref).pipe(Effect.scoped), LocationLifecycle.Service)
       expect(current).not.toBe(lifecycle)
@@ -207,6 +210,7 @@ it.live(
       // Disconnect before the server stops, like the other tests here.
       yield* Effect.promise(() => connection.close())
       yield* until(() => events.length === 4)
+      expect(events.slice(0, 3)).toEqual(["attached", "close 1012", "attached"])
     }),
   20_000,
 )

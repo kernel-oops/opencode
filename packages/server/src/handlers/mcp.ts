@@ -1,4 +1,5 @@
 import { Location } from "@opencode/core/location"
+import { LocationLifecycle } from "@opencode/core/location-lifecycle"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Mcp } from "@opencode/core/mcp/index"
 import { PtyTicket } from "@opencode/core/pty/ticket"
@@ -160,14 +161,20 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
             const { McpSocketClient } = yield* Effect.promise(() => import("@opencode/core/mcp/socket-client"))
             const socket = yield* Effect.orDie(ctx.request.upgrade)
             const outbox = yield* Queue.unbounded<Outbound>()
+            const lifecycle = yield* LocationLifecycle.Service
             yield* holdLocation(outbox)
+            // Shutdown detaches MCP before holdLocation sends 1012. Neither a normal close nor a failed
+            // in-flight handshake should pre-empt that frame.
+            const close = (code?: number, reason?: string) => {
+              if (!lifecycle.isClosed()) Queue.offerUnsafe(outbox, new Socket.CloseEvent(code, reason))
+            }
             const state = { attached: false, disconnected: false }
             const transport = McpSocketClient.make({
               send: (text) => Queue.offerUnsafe(outbox, text),
               // A failed attach closes the transport before reporting the error; ignore that close so the
               // socket closes with 1011 below instead of a normal 1000.
               close: (code, reason) => {
-                if (state.attached) Queue.offerUnsafe(outbox, new Socket.CloseEvent(code, reason))
+                if (state.attached) close(code, reason)
               },
             })
             const decoder = new TextDecoder()
@@ -182,9 +189,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
                 state.disconnected
                   ? Effect.logInfo("client MCP disconnected during initialize", { name, error: error.message })
                   : Effect.logError("client MCP attach failed", { name, error: error.message }).pipe(
-                      Effect.andThen(
-                        Effect.sync(() => Queue.offerUnsafe(outbox, new Socket.CloseEvent(1011, "attach failed"))),
-                      ),
+                      Effect.andThen(Effect.sync(() => close(1011, "attach failed"))),
                     ),
               ),
               Effect.forkScoped,
