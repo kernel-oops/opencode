@@ -114,6 +114,11 @@ test("server reload: an unchanged active inventory after the reload still retrie
   })
   await app.setup.ready
   await app.setup.waitForFrame((frame) => frame.includes("1 plugin failed"))
+  // The first failure can render before server.connected refreshes the inventory. Drive one still-unavailable
+  // reload through that same event stream and wait for its retry before measuring the quiet period.
+  const initial = app.counts.status
+  await app.updated()
+  await app.setup.waitFor(() => app.counts.status > initial)
   await app.setup.flush()
   const rejected = app.counts.status
   // Bounded: the first setup plus at most one retry per inventory read, never a polling loop.

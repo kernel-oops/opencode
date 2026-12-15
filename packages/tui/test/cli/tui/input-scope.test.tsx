@@ -8,6 +8,7 @@ import { Prompt, type PromptRef } from "../../../src/component/prompt"
 import { ArgsProvider } from "../../../src/context/args"
 import { RouteProvider } from "../../../src/context/route"
 import { LocalProvider } from "../../../src/context/local"
+import { MediaProvider } from "../../../src/context/media"
 import { PermissionProvider } from "../../../src/context/permission"
 import { SessionTabsProvider } from "../../../src/context/session-tabs"
 import { StorageProvider } from "../../../src/context/storage"
@@ -134,7 +135,9 @@ async function mountPanes(
                   <ThemeProvider mode="dark" source={emptyThemeSource}>
                     <ToastProvider>
                       <DialogProvider>
-                        <Panes />
+                        <MediaProvider directory={`${root}/media`}>
+                          <Panes />
+                        </MediaProvider>
                       </DialogProvider>
                     </ToastProvider>
                   </ThemeProvider>

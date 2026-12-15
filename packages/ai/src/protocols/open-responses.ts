@@ -1490,11 +1490,8 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
     const value = event.type === "response.refusal.delta" ? event.delta : event.refusal
     if (event.item_id === undefined || typeof value !== "string")
       return ProviderShared.eventError(state.id, `${event.type} is malformed`)
-    // Only the active message's refusal reaches its text, as with `output_text`.
-    const refused =
-      state.message?.id === event.item_id && value !== ""
-        ? { ...state, lifecycle: Lifecycle.refused(state.lifecycle) }
-        : state
+    // A refusal is terminal even without output_item.added. Only the active item receives its text.
+    const refused = value === "" ? state : { ...state, lifecycle: Lifecycle.refused(state.lifecycle) }
     return Effect.succeed(
       event.type === "response.refusal.delta"
         ? onOutputTextDelta(refused, event, event.item_id)

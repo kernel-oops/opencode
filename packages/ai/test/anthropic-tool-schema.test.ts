@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ai, LanguageModel } from "../src/effect.js"
-import { AnthropicMessages, OpenAIResponses } from "../src/internal/protocols.js"
+import { Messages, Responses } from "../src/apis.js"
 import { anthropicToolSchema } from "../src/protocols/utils/anthropic-tool-schema.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
@@ -119,7 +119,7 @@ describe("Anthropic argument root projection", () => {
       const original = JSON.stringify(tools)
       const anthropic = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
+          model: LanguageModel.make({ provider: "fixture", api: Messages.with({ baseURL: "https://fixture.invalid/v1" }), id: "fixture" }),
           prompt: "Fixture",
           tools,
           toolChoice: "none",
@@ -138,7 +138,7 @@ describe("Anthropic argument root projection", () => {
       }
       const openai = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({ provider: "fixture", api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" }), id: "fixture" }),
+          model: LanguageModel.make({ provider: "fixture", api: Responses.with({ baseURL: "https://fixture.invalid/v1" }), id: "fixture" }),
           prompt: "Fixture",
           tools,
           cache: "none",

@@ -19,6 +19,21 @@ const generate = (...events: OpenResponses.Event[]) =>
   generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
 
 describe("Open Responses completed item text", () => {
+  it.effect("respects a refusal without an item start even at a token limit, but ignores empty markers", () =>
+    Effect.gen(function* () {
+      const incomplete = {
+        type: "response.incomplete",
+        response: { id: "resp_1", incomplete_details: { reason: "max_output_tokens" } },
+      }
+      const refusal = { type: "response.refusal.delta", item_id: "msg_1", delta: "Cannot help." }
+      const refused = yield* generate(refusal, incomplete)
+      expect(refused.finish).toEqual({ reason: "content-filter", raw: "max_output_tokens" })
+      expect(refused.text).toBe("")
+      const empty = yield* generate({ ...refusal, delta: "" }, incomplete)
+      expect(empty.finish).toEqual({ reason: "length", raw: "max_output_tokens" })
+    }),
+  )
+
   for (const events of [
     [{ type: "response.refusal.delta", item_id: "msg_1", delta: "Cannot help." }],
     [{ type: "response.refusal.done", item_id: "msg_1", refusal: "Cannot help." }],

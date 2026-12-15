@@ -1210,6 +1210,13 @@ test("removes committed revert messages from local state", async () => {
   const sessionID = "session-revert"
   const calls = createFetch((url) => {
     if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: [], cursor: {} })
+    // A committed revert re-reads the inbox because queued and automation IDs need not sort in transcript order.
+    if (url.pathname === `/api/session/${sessionID}/inbox`)
+      return json({
+        data: [
+          { sessionID, id: "msg_001", time: { created: 0 }, type: "user", payload: { text: "msg_001" }, delivery: "steer" },
+        ],
+      })
   }, events)
   let data!: ReturnType<typeof useData>
 

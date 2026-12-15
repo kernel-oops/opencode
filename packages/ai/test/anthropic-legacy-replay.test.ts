@@ -1,25 +1,22 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ai, LanguageModel, Message, TextPart, ToolCallPart, ToolResultPart } from "../src/effect.js"
-import { AnthropicMessages } from "../src/internal/protocols.js"
+import { Messages } from "../src/apis.js"
 import { compileRequest } from "../src/route/client.js"
 
-const compile = (content: Message["content"]) => Effect.runPromise(compileRequest(ai.request({
-  model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }),
-  messages: [Message.assistant(content)], cache: "none", toolChoice: "none",
-})))
+const compile = (content: Message["content"]) => compileHistory([Message.assistant(content)])
 const compileHistory = (messages: readonly Message[]) => Effect.runPromise(compileRequest(ai.request({
-  model: LanguageModel.make({ provider: "fixture", api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }), id: "fixture" }), messages, cache: "none", toolChoice: "none",
+  model: LanguageModel.make({ provider: "anthropic", api: Messages.with({ baseURL: "https://fixture.invalid/v1" }), id: "fixture" }), messages, cache: "none", toolChoice: "none",
 })))
 const pair = (name: string, id: string, error = false) => [
-  ToolCallPart.make({ name, id, input: { inert: id }, providerExecuted: true, providerMetadata: { anthropic: {} } }),
+  ToolCallPart.make({ name, id, input: { inert: id }, providerExecuted: true, native: { anthropic: {} } }),
   ToolResultPart.make({ name, id, result: error ? { error: { type: "fixture", message: "Synthetic error" }, content: [{ type: "text", text: "Error detail" }] } : `Result ${id}`,
-    resultType: error ? "error" : "text", providerExecuted: true, providerMetadata: { anthropic: {} } }),
+    resultType: error ? "error" : "text", providerExecuted: true, native: { anthropic: {} } }),
 ]
 const native = (name: string) => [
   ToolCallPart.make({ name, id: `native_${name}`, input: {}, providerExecuted: true }),
   ToolResultPart.make({ name, id: `native_${name}`, result: { type: "json", value: [] }, providerExecuted: true,
-    providerMetadata: { anthropic: { blockType: `${name}_tool_result`, result: [{ type: "fixture", value: name }] } } }),
+    native: { anthropic: { blockType: `${name}_tool_result`, result: [{ type: "fixture", value: name }] } } }),
 ]
 
 test("mixed executed textual history keeps IDs, names, inputs, errors, text and order; native blocks are byte-identical", async () => {
@@ -55,8 +52,8 @@ test("unsupported, incomplete and ambiguous executed histories fail locally", as
     [call!, { ...result!, id: "other" }],
     [call!, { ...result!, name: "ToolSearch" }],
     [call!, { ...result!, type: "tool-result", result: { type: "json", value: { server: true } } }],
-    [{ ...call!, providerMetadata: { anthropic: { blockType: "server_tool_use" } } }, result!],
-    [call!, { ...result!, providerMetadata: { anthropic: { result: [] } } }],
+    [{ ...call!, native: { anthropic: { blockType: "server_tool_use" } } }, result!],
+    [call!, { ...result!, native: { anthropic: { result: [] } } }],
     pair("Bash", "invalid.id"),
     pair("Bash", ""),
     [...pair("Bash", "a.b"), ...pair("ToolSearch", "a_b")],
@@ -69,19 +66,18 @@ test("only absent or empty provider state is compatible, never reserved native f
     await expect(compile(pair(name, "reserved"))).rejects.toThrow("cannot safely replay")
   }
   const [call, result] = pair("Bash", "state")
-  // Upstream removed part-level `metadata` (e5c9b0151b); native state now travels only in providerMetadata.
-  for (const providerMetadata of [
+  for (const native of [
     { anthropic: { caller: { type: "code_execution" } } },
     { anthropic: { futureNativeState: "opaque" } },
     { other: { blockType: "server_tool_use" } },
     { other: { caller: "native" } },
     { anthropic: { result: undefined } },
   ]) {
-    await expect(compile([{ ...call!, providerMetadata }, result!])).rejects.toThrow("cannot safely replay")
-    await expect(compile([call!, { ...result!, providerMetadata }])).rejects.toThrow("cannot safely replay")
+    await expect(compile([{ ...call!, native }, result!])).rejects.toThrow("cannot safely replay")
+    await expect(compile([call!, { ...result!, native }])).rejects.toThrow("cannot safely replay")
   }
-  for (const providerMetadata of [undefined, {}, { anthropic: {} }, { anthropic: {}, other: {} }]) {
-    const body = (await compile([{ ...call!, providerMetadata }, { ...result!, providerMetadata }])).body
+  for (const native of [undefined, {}, { anthropic: {} }, { anthropic: {}, other: {} }]) {
+    const body = (await compile([{ ...call!, native }, { ...result!, native }])).body
     expect(body.messages[0]!.content[0]).toMatchObject({ type: "tool_use", id: "state" })
   }
 })
