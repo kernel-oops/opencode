@@ -209,6 +209,12 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("Drizzle can load the delegation schema without importing the Session runtime", async () => {
+    const source = await Bun.file(new URL("../src/session/new-session.sql.ts", import.meta.url)).text()
+    const imports = new Bun.Transpiler({ loader: "ts" }).scanImports(source)
+    expect(imports.filter(({ path }) => !path.startsWith("drizzle-orm"))).toEqual([])
+  })
+
   if (process.platform === "linux") {
     test("declared schema has no ungenerated migrations", async () => {
       const result = await $`bun ${fileURLToPath(new URL("../script/migration.ts", import.meta.url))} --check`

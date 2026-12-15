@@ -1,8 +1,26 @@
 import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { sql } from "drizzle-orm"
+import type { Agent } from "@opencode/schema/agent"
+import type { Permission } from "@opencode/schema/permission"
+import type { Model } from "../model.js"
 import type { SessionSchema } from "./schema.js"
 import type { SessionMessage } from "./message.js"
-export { Table as SessionDelegationTable } from "./delegation.js"
+
+/** Core provenance is deliberately outside user-editable Session metadata and permissions. */
+export const SessionDelegationTable = sqliteTable("session_delegation", {
+  session_id: text().$type<SessionSchema.ID>().primaryKey(),
+  origin_id: text().$type<SessionSchema.ID>().notNull(),
+  creator_id: text().$type<SessionSchema.ID>().notNull(),
+  source_agent: text().$type<Agent.ID>().notNull(),
+  source_directory: text().notNull(),
+  source_directory_identity: text().notNull(),
+  agent_rules: text({ mode: "json" }).$type<Permission.Ruleset>().notNull(),
+  session_rules: text({ mode: "json" }).$type<Permission.Ruleset>().notNull(),
+  target_agent: text().$type<Agent.ID>().notNull(),
+  target_model: text({ mode: "json" }).$type<Model.Ref>().notNull(),
+  // Native client baseline is session-local; the original delegation target remains immutable.
+  client_model: text({ mode: "json" }).$type<Model.Ref>(),
+})
 
 /** No foreign-key cascades: deleting a Session must never erase an unresolved reservation. */
 export const NewSessionTable = sqliteTable(
